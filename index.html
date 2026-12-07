@@ -2,9 +2,281 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Unixal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ubuntu Practice Terminal</title>
+<style>
+:root{
+  --bg:#0b0e14; --bg-grad:radial-gradient(1200px 600px at 15% -10%, rgba(255,127,63,.09), transparent 60%), radial-gradient(900px 500px at 90% 0%, rgba(79,209,197,.07), transparent 55%);
+  --panel:#131722; --panel2:#191e2c; --border:#262d3f; --border-soft:rgba(255,255,255,.06);
+  --term-bg:#10131b; --accent:#ff7f3f; --accent2:#4fd1c5; --purple:#b388ff;
+  --text:#e8ecf4; --muted:#8f98ad; --prompt-user:#7ee787; --prompt-path:#4fd1c5;
+  --ok:#7ee787; --err:#ff6b6b; --warn:#ffd166;
+  --shadow:0 12px 32px rgba(0,0,0,.38);
+  --mono:"SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+*{box-sizing:border-box;}
+html,body{height:100%;}
+body{
+  margin:0; background:var(--bg); background-image:var(--bg-grad); color:var(--text);
+  font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+  display:flex; flex-direction:column; min-height:100vh; height:100dvh; overflow:hidden;
+}
+
+/* Header */
+header{
+  padding:11px 18px; border-bottom:1px solid var(--border);
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  background:rgba(19,23,34,.92); backdrop-filter:blur(8px); flex-shrink:0;
+}
+.brand{display:flex; align-items:center; gap:10px; min-width:0;}
+.brand .dot{
+  width:10px; height:10px; border-radius:50%; background:var(--accent); flex-shrink:0;
+  box-shadow:0 0 10px rgba(255,127,63,.65);
+}
+.brand-text{display:flex; align-items:baseline; gap:10px; min-width:0; flex-wrap:wrap;}
+header h1{font-size:15px; margin:0; font-weight:700; letter-spacing:-.01em; color:var(--text); white-space:nowrap;}
+header .sub{font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+header .tag{
+  font-size:11.5px; color:var(--ok); background:rgba(126,231,135,.08);
+  border:1px solid rgba(126,231,135,.25); padding:4px 10px; border-radius:999px;
+  white-space:nowrap; flex-shrink:0; font-weight:500;
+}
+
+/* Main Responsive Grid */
+.wrap{
+  flex:1; min-height:0; display:grid;
+  grid-template-columns:minmax(0, 1.75fr) minmax(320px, 1fr);
+  gap:14px; padding:14px 16px; max-width:1600px; width:100%; margin:0 auto;
+  align-items:stretch;
+}
+.term-col{
+  min-width:0; min-height:0; display:flex; flex-direction:column; position:relative;
+}
+.side-col{
+  min-width:0; min-height:0; display:flex; flex-direction:column; gap:12px;
+}
+.card{
+  background:var(--panel); border:1px solid var(--border); border-radius:12px;
+  overflow:hidden; display:flex; flex-direction:column; box-shadow:var(--shadow);
+}
+
+/* Terminal Chrome */
+.term-titlebar{
+  background:var(--panel2); padding:9px 14px;
+  display:grid; grid-template-columns:72px 1fr 72px; align-items:center;
+  border-bottom:1px solid var(--border); flex-shrink:0;
+}
+.term-dots{display:flex; align-items:center; gap:7px;}
+.term-titlebar .dot{width:11px; height:11px; border-radius:50%;}
+.term-titlebar .r{background:#ff5f56;} .term-titlebar .y{background:#ffbd2e;} .term-titlebar .g{background:#27c93f;}
+.term-titlebar .title{
+  text-align:center; font-size:12px; font-family:var(--mono); color:var(--muted);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.term-badge{
+  justify-self:end; font-size:10.5px; font-family:var(--mono); color:var(--accent2);
+  background:rgba(79,209,197,.08); border:1px solid rgba(79,209,197,.22);
+  padding:2px 7px; border-radius:5px;
+}
+
+#terminal{
+  background:var(--term-bg); flex:1; min-height:0; padding:14px 16px 8px; overflow-y:auto;
+  font-family:var(--mono); font-size:13.5px; line-height:1.58;
+}
+#terminal .line{white-space:pre-wrap; word-break:break-word; margin:0;}
+.out-ok{color:var(--text);}
+.out-err{color:var(--err);}
+.out-dir{color:var(--accent2); font-weight:600;}
+.out-exec{color:var(--ok); font-weight:600;}
+.out-muted{color:var(--muted);}
+.prompt-row{display:block;}
+.prompt-user{color:var(--prompt-user); font-weight:700;}
+.prompt-at{color:var(--muted);}
+.prompt-path{color:var(--prompt-path); font-weight:700;}
+.prompt-dollar{color:var(--text); margin-right:6px;}
+
+#inputRow{
+  display:flex; align-items:center; gap:6px; padding:10px 16px 12px;
+  background:var(--term-bg); border-top:1px solid var(--border-soft); flex-shrink:0;
+}
+#inputRow .static-prompt{font-family:var(--mono); font-size:13.5px; white-space:nowrap; flex-shrink:0;}
+#cmdInput{
+  flex:1; min-width:0; background:transparent; border:none; outline:none; color:var(--text);
+  caret-color:var(--accent); font-family:var(--mono); font-size:13.5px; padding:4px 0;
+}
+#cmdInput::placeholder{color:#5e677d;}
+
+/* Inline nano/vi editor overlay */
+#editorOverlay{
+  display:none; flex-direction:column; flex:1; min-height:0; background:var(--term-bg);
+}
+#editorOverlay.open{display:flex;}
+.ed-header{
+  background:var(--panel2); color:var(--text); padding:8px 14px; font-family:var(--mono); font-size:12.5px;
+  display:flex; justify-content:space-between; align-items:center; gap:8px; border-bottom:1px solid var(--border);
+}
+.ed-header .ed-status{color:var(--warn); font-size:11.5px; white-space:nowrap;}
+#edTextarea{
+  flex:1; min-height:0; width:100%; background:#0d1017; color:var(--text); border:none; outline:none; resize:none;
+  padding:14px 16px; font-family:var(--mono); font-size:13.5px; line-height:1.55; tab-size:4;
+  caret-color:var(--accent);
+}
+.ed-footer{
+  background:var(--panel2); border-top:1px solid var(--border); padding:9px 14px;
+  display:flex; flex-wrap:wrap; gap:10px; align-items:center; font-family:var(--mono); font-size:11.5px;
+}
+.ed-hints{display:flex; gap:12px; align-items:center; flex-wrap:wrap; color:var(--muted);}
+.ed-kbd{background:var(--text); color:var(--bg); padding:1px 6px; border-radius:4px; font-weight:700; margin-right:5px;}
+.ed-actions{margin-left:auto; display:flex; gap:8px; flex-wrap:wrap;}
+.ed-btn{
+  background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:7px;
+  padding:5px 11px; font-size:11.5px; font-family:var(--mono); cursor:pointer; transition:.15s border-color, .15s color, .15s background;
+}
+.ed-btn:hover{border-color:var(--accent2); color:var(--accent2); background:rgba(79,209,197,.07);}
+.ed-btn.primary{border-color:rgba(126,231,135,.45); color:var(--ok); background:rgba(126,231,135,.08);}
+.ed-btn.primary:hover{border-color:var(--ok); background:rgba(126,231,135,.15);}
+
+/* Sidebar Cards */
+.side-card{flex-shrink:0;}
+.side-card.cheat-card{flex:1; min-height:160px;}
+.side-card h2{
+  font-size:12.5px; margin:0; padding:10px 14px; background:var(--panel2);
+  border-bottom:1px solid var(--border); color:var(--accent2); letter-spacing:.02em;
+  display:flex; align-items:center; gap:7px; font-weight:600; flex-shrink:0;
+}
+.side-body{padding:8px 14px; font-size:12.5px; color:var(--text); overflow-y:auto; flex:1; min-height:0;}
+.cmd-row{
+  display:grid; grid-template-columns:auto 1fr; align-items:baseline; gap:12px;
+  padding:6px 0; border-bottom:1px dashed var(--border);
+}
+.cmd-row:last-child{border-bottom:none;}
+.cmd-row code.k{white-space:nowrap; font-size:12px;}
+code.k{color:var(--accent); font-family:var(--mono); font-weight:600;}
+.desc{color:var(--muted); text-align:right; font-size:11.5px; line-height:1.35;}
+.tipbox{
+  padding:10px 14px; font-size:12px; line-height:1.5; color:var(--text);
+  background:var(--panel); border-top:1px solid var(--border-soft);
+}
+.tipbox:first-of-type{border-top:none;}
+.tipbox b{color:var(--warn);}
+.btnrow{display:flex; gap:7px; padding:11px 14px; flex-wrap:wrap;}
+button.chip{
+  background:var(--panel2); color:var(--text); border:1px solid var(--border); border-radius:999px;
+  padding:5px 11px; font-size:11.5px; cursor:pointer; font-family:var(--mono);
+  transition:border-color .15s, color .15s, background .15s, transform .08s;
+}
+button.chip:hover{border-color:var(--accent2); color:var(--accent2); background:rgba(79,209,197,.08);}
+button.chip:active{transform:translateY(1px);}
+a.online-link{color:var(--accent2); text-decoration:none; border-bottom:1px dotted var(--accent2);}
+a.online-link:hover{color:var(--accent);}
+
+/* Scrollbars */
+*{scrollbar-width:thin; scrollbar-color:var(--border) transparent;}
+::-webkit-scrollbar{width:8px; height:8px;}
+::-webkit-scrollbar-track{background:transparent;}
+::-webkit-scrollbar-thumb{background:var(--border); border-radius:999px;}
+::-webkit-scrollbar-thumb:hover{background:#37415a;}
+
+footer{
+  text-align:center; font-size:11.5px; color:var(--muted); padding:8px 14px;
+  border-top:1px solid var(--border); background:var(--panel); flex-shrink:0;
+}
+
+/* Tablet & Mobile Responsive */
+@media (max-width:960px){
+  body{height:auto; min-height:100dvh; overflow:auto;}
+  .wrap{grid-template-columns:1fr; padding:12px; gap:12px;}
+  .term-col{min-height:420px; height:60dvh;}
+  .side-card.cheat-card{flex:none; max-height:280px;}
+}
+@media (max-width:600px){
+  header{padding:10px 12px;}
+  header .sub{display:none;}
+  .term-titlebar{grid-template-columns:56px 1fr 48px; padding:8px 10px;}
+  #terminal{padding:12px; font-size:13px;}
+  #inputRow{padding:9px 12px;}
+  #inputRow .static-prompt, #cmdInput{font-size:13px;}
+  .term-col{height:58dvh; min-height:360px;}
+  .cmd-row{grid-template-columns:1fr; gap:2px;}
+  .desc{text-align:left;}
+  .ed-actions{margin-left:0; width:100%;}
+  .ed-btn{flex:1; text-align:center;}
+}
+</style>
 </head>
 <body>
-<h1>Unixal</h1>
+<header>
+  <div class="brand">
+    <div class="dot"></div>
+    <div class="brand-text">
+      <h1>Ubuntu Practice Terminal</h1>
+      <span class="sub">offline simulator · bash scripts · nano/vi · virtual filesystem</span>
+    </div>
+  </div>
+  <span class="tag" id="statusTag">● Offline Ready</span>
+</header>
+
+<div class="wrap">
+  <div class="term-col card">
+    <div class="term-titlebar">
+      <div class="term-dots"><div class="dot r"></div><div class="dot y"></div><div class="dot g"></div></div>
+      <div class="title" id="termTitle">student@ubuntu-practice: ~</div>
+      <span class="term-badge">bash</span>
+    </div>
+    <div id="terminal"></div>
+    <div id="inputRow">
+      <span class="static-prompt" id="promptLabel"><span class="prompt-user">student</span><span class="prompt-at">@practice</span>:<span class="prompt-path" id="promptPath">~</span>$</span>
+      <input id="cmdInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type a command… try: help or ls labs" />
+    </div>
+    <div id="editorOverlay">
+      <div class="ed-header">
+        <span id="edTitle">GNU nano 7.2 — New Buffer</span>
+        <span class="ed-status" id="edStatus">Modified: No</span>
+      </div>
+      <textarea id="edTextarea" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <div class="ed-footer">
+        <div class="ed-hints">
+          <span><span class="ed-kbd">^O</span>Save</span>
+          <span><span class="ed-kbd">^X</span>Exit</span>
+        </div>
+        <div class="ed-actions">
+          <button class="ed-btn" type="button" id="edSaveBtn">Save (^O)</button>
+          <button class="ed-btn primary" type="button" id="edSaveExitBtn">Save &amp; Exit</button>
+          <button class="ed-btn" type="button" id="edCancelBtn">Exit (^X)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="side-col">
+    <div class="card side-card">
+      <h2>⚡ Quick Commands</h2>
+      <div class="btnrow" id="quickChips"></div>
+    </div>
+
+    <div class="card side-card cheat-card">
+      <h2>📋 Cheat Sheet — Lab Manual &amp; Exam</h2>
+      <div class="side-body" id="cheatSheet"></div>
+    </div>
+
+    <div class="card side-card">
+      <h2>🧠 Lab Exam Tips</h2>
+      <div class="tipbox">
+        <b>Write &amp; Run Scripts:</b> Use <code class="k">nano myscript.sh</code> (or <code class="k">vi</code>), save with <code class="k">Ctrl+O</code> then <code class="k">Ctrl+X</code>, run <code class="k">chmod +x myscript.sh</code>, then <code class="k">./myscript.sh</code>.
+      </div>
+      <div class="tipbox">
+        <b>Ready-to-run Lab Scripts:</b> All Lab Sheets (3–15) &amp; data files are in <code class="k">~/labs/</code>. Type <code class="k">ls labs</code> or <code class="k">./labs/gcd.sh</code> to practice!
+      </div>
+      <div class="tipbox">
+        <b>Need a real Linux shell online?</b> This simulator runs 100% offline. For real packages/OS calls, open
+        <a class="online-link" href="https://www.google.com/search?q=free+online+ubuntu+linux+terminal" target="_blank" rel="noopener">a free online Linux terminal</a>.
+      </div>
+    </div>
+  </div>
+</div>
+<footer>Everything runs locally in your browser — virtual filesystem, nano/vi editor, UNIX filters &amp; Bash script runner. Good luck on your exam! 🍀</footer>
+
 </body>
 </html>
