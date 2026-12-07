@@ -180,9 +180,54 @@ a.online-link:hover{color:var(--accent);}
 ::-webkit-scrollbar-thumb:hover{background:#37415a;}
 
 footer{
-  text-align:center; font-size:11.5px; color:var(--muted); padding:8px 14px;
+  text-align:center; font-size:11.5px; color:var(--muted); padding:8px 54px;
   border-top:1px solid var(--border); background:var(--panel); flex-shrink:0;
 }
+
+/* Corner Info Button & Popover */
+#infoWrap{
+  position:fixed; right:14px; bottom:10px; z-index:50;
+  display:flex; flex-direction:column; align-items:flex-end; gap:10px;
+}
+#infoBtn{
+  width:32px; height:32px; border-radius:50%;
+  background:var(--panel2); color:var(--accent2); border:1px solid var(--border);
+  font-family:Georgia, "Times New Roman", serif; font-style:italic; font-weight:700; font-size:15px;
+  display:flex; align-items:center; justify-content:center; cursor:pointer;
+  box-shadow:0 6px 18px rgba(0,0,0,.45);
+  transition:border-color .15s, color .15s, background .15s, transform .1s;
+}
+#infoBtn:hover, #infoBtn[aria-expanded="true"]{
+  border-color:var(--accent2); color:var(--text); background:rgba(79,209,197,.15);
+  transform:translateY(-1px);
+}
+#infoPopover{
+  display:none; width:min(290px, calc(100vw - 28px));
+  background:var(--panel); border:1px solid var(--border); border-radius:12px;
+  box-shadow:0 16px 40px rgba(0,0,0,.6); overflow:hidden;
+}
+#infoPopover.open{display:block;}
+.info-head{
+  background:var(--panel2); padding:9px 13px; border-bottom:1px solid var(--border);
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:12.5px; font-weight:600; color:var(--accent2);
+}
+.info-close{
+  background:transparent; border:none; color:var(--muted); font-size:16px; line-height:1;
+  cursor:pointer; padding:2px 4px; border-radius:4px;
+}
+.info-close:hover{color:var(--text); background:rgba(255,255,255,.06);}
+.info-body{padding:12px 13px; font-size:12.5px; line-height:1.5; color:var(--text);}
+.info-author{font-weight:700; color:var(--text); margin-bottom:2px;}
+.info-sub{font-size:11.5px; color:var(--muted); margin-bottom:10px;}
+.info-links{display:flex; flex-direction:column; gap:6px;}
+.info-link{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:7px 10px; border-radius:8px; background:var(--panel2); border:1px solid var(--border);
+  color:var(--text); text-decoration:none; font-size:12px; transition:border-color .15s, color .15s;
+}
+.info-link:hover{border-color:var(--accent2); color:var(--accent2);}
+.info-link span.meta{color:var(--muted); font-family:var(--mono); font-size:11px;}
 
 /* Tablet & Mobile Responsive */
 @media (max-width:960px){
@@ -277,6 +322,31 @@ footer{
   </div>
 </div>
 <footer>Everything runs locally in your browser — virtual filesystem, nano/vi editor, UNIX filters &amp; Bash script runner. Good luck on your exam! 🍀</footer>
+
+<div id="infoWrap">
+  <div id="infoPopover" role="dialog" aria-label="About Unixal">
+    <div class="info-head">
+      <span>About Unixal</span>
+      <button class="info-close" type="button" id="infoClose" aria-label="Close info">&times;</button>
+    </div>
+    <div class="info-body">
+      <div class="info-author">Made by: Meer Mohammed Shoaib</div>
+      <div class="info-sub">Unixal (Unix + Terminal) — offline browser Unix &amp; Bash simulator.</div>
+      <div class="info-links">
+        <a class="info-link" href="https://github.com/meer-md-shoaib" target="_blank" rel="noopener">
+          <span>GitHub Profile</span><span class="meta">@meer-md-shoaib ↗</span>
+        </a>
+        <a class="info-link" href="https://github.com/meer-md-shoaib/Unixal" target="_blank" rel="noopener">
+          <span>Unixal Repository</span><span class="meta">GitHub ↗</span>
+        </a>
+        <a class="info-link" href="https://meermarvel.vercel.app/" target="_blank" rel="noopener">
+          <span>Portfolio</span><span class="meta">meermarvel ↗</span>
+        </a>
+      </div>
+    </div>
+  </div>
+  <button id="infoBtn" type="button" aria-label="About Unixal" aria-expanded="false" title="About Unixal">i</button>
+</div>
 
 <script>
 /* ============ VIRTUAL FILESYSTEM ============ */
@@ -3416,7 +3486,22 @@ inputEl.addEventListener('keydown', (e)=>{
   }
 });
 
+const infoBtn = document.getElementById('infoBtn');
+const infoPopover = document.getElementById('infoPopover');
+const infoClose = document.getElementById('infoClose');
+
+function toggleInfo(forceOpen){
+  const next = forceOpen !== undefined ? forceOpen : !infoPopover.classList.contains('open');
+  infoPopover.classList.toggle('open', next);
+  infoBtn.setAttribute('aria-expanded', String(next));
+}
+infoBtn.addEventListener('click', (e)=>{ e.stopPropagation(); toggleInfo(); });
+infoClose.addEventListener('click', (e)=>{ e.stopPropagation(); toggleInfo(false); });
+infoPopover.addEventListener('click', (e)=> e.stopPropagation());
+document.addEventListener('keydown', (e)=>{ if(e.key==='Escape' && infoPopover.classList.contains('open')) toggleInfo(false); });
+
 document.body.addEventListener('click', (e)=>{
+  if(infoPopover.classList.contains('open')) toggleInfo(false);
   if(activeEditor) return;
   const sel = window.getSelection ? window.getSelection().toString() : '';
   if(!sel && e.target.tagName!=='BUTTON' && e.target.tagName!=='A') inputEl.focus();
