@@ -278,5 +278,26 @@ footer{
 </div>
 <footer>Everything runs locally in your browser — virtual filesystem, nano/vi editor, UNIX filters &amp; Bash script runner. Good luck on your exam! 🍀</footer>
 
+<script>
+/* ============ VIRTUAL FILESYSTEM ============ */
+function makeDir(name, parent, perms='drwxr-xr-x'){
+  return {type:'dir', name, perms, children:{}, parent, mtime:new Date()};
+}
+function makeFile(name, parent, content='', perms='-rw-r--r--', sizeOverride=null){
+  return {type:'file', name, perms, content, parent, sizeOverride, mtime:new Date()};
+}
+function fileSize(node){
+  if(node.type==='dir') return 4096;
+  if(node.sizeOverride!==null && node.sizeOverride!==undefined) return node.sizeOverride;
+  return node.content ? node.content.length : 0;
+}
+
+const root = makeDir('', null);
+root.parent = root;
+let cwd = root;
+let prevCwd = root;
+
+
+</script>
 </body>
 </html>
