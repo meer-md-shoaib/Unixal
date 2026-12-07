@@ -895,6 +895,83 @@ function isDescendant(possibleChild, possibleParent){
   return n===possibleParent;
 }
 
+/* ============ TERMINAL UI & INTERACTIVE INPUT ============ */
+const termEl = document.getElementById('terminal');
+const inputEl = document.getElementById('cmdInput');
+const inputRowEl = document.getElementById('inputRow');
+const promptLabelEl = document.getElementById('promptLabel');
+const promptPathEl = document.getElementById('promptPath');
+const termTitleEl = document.getElementById('termTitle');
+const editorOverlay = document.getElementById('editorOverlay');
+const edTitle = document.getElementById('edTitle');
+const edStatus = document.getElementById('edStatus');
+const edTextarea = document.getElementById('edTextarea');
+const edSaveBtn = document.getElementById('edSaveBtn');
+const edSaveExitBtn = document.getElementById('edSaveExitBtn');
+const edCancelBtn = document.getElementById('edCancelBtn');
+
+let history = [];
+let histIdx = -1;
+let isBusy = false;
+let pendingRead = null; // { resolve, reject, echoInput }
+let activeEditor = null; // { mode, filePath, node, parent, name, resolve }
+
+let pendingInlineEl = null;
+
+function printInline(html, cls){
+  if(!pendingInlineEl){
+    pendingInlineEl = document.createElement('div');
+    pendingInlineEl.className = 'line ' + (cls||'out-ok');
+    termEl.appendChild(pendingInlineEl);
+  }
+  pendingInlineEl.innerHTML += html;
+  termEl.scrollTop = termEl.scrollHeight;
+}
+function println(html, cls){
+  if(pendingInlineEl){
+    pendingInlineEl.innerHTML += html;
+    if(cls) pendingInlineEl.className = 'line ' + cls;
+    pendingInlineEl = null;
+    termEl.scrollTop = termEl.scrollHeight;
+    return;
+  }
+  const d = document.createElement('div');
+  d.className = 'line ' + (cls||'out-ok');
+  d.innerHTML = html;
+  termEl.appendChild(d);
+  termEl.scrollTop = termEl.scrollHeight;
+}
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function printPromptEcho(cmd){
+  pendingInlineEl = null;
+  println(`<span class="prompt-row"><span class="prompt-user">student</span><span class="prompt-at">@practice</span>:<span class="prompt-path">${escapeHtml(pathOf(cwd))}</span><span class="prompt-dollar">$</span> ${escapeHtml(cmd)}</span>`);
+}
+function updatePromptPath(){
+  const p = pathOf(cwd);
+  const el = document.getElementById('promptPath');
+  if(el) el.textContent = p;
+  termTitleEl.textContent = `student@ubuntu-practice: ${p}`;
+}
+function setPromptMode(interactive){
+  if(interactive){
+    promptLabelEl.innerHTML = `<span style="color:var(--warn)">&gt;</span>`;
+    inputEl.placeholder = 'Enter input (or Ctrl+D for EOF, Ctrl+C to cancel)…';
+  } else {
+    promptLabelEl.innerHTML = `<span class="prompt-user">student</span><span class="prompt-at">@practice</span>:<span class="prompt-path" id="promptPath">${escapeHtml(pathOf(cwd))}</span>$`;
+    inputEl.placeholder = 'Type a command… try: help or ls labs';
+  }
+}
+
+function requestLineInput(echoInput=true){
+  return new Promise((resolve, reject)=>{
+    setPromptMode(true);
+    pendingRead = {resolve, reject, echoInput};
+    inputEl.focus();
+  });
+}
+
 
 </script>
 </body>
