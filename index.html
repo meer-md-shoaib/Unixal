@@ -2752,6 +2752,371 @@ function cmd_connect(args, ctx){
   return 0;
 }
 
+/* ============ BASH SCRIPT INTERPRETER (LABS 3-15) ============ */
+function splitStatements(rawText){
+  // Join line continuations and split lines into logical statements respecting quotes and ;
+  const rawLines = rawText.replace(/\r\n/g,'\n').split('\n');
+  const stmts = [];
+  for(const rawLine of rawLines){
+    // Strip unquoted # comments
+    let clean = '', q = null;
+    for(let i=0; i<rawLine.length; i++){
+      const c = rawLine[i];
+      if(q){
+        clean += c;
+        if(c===q && rawLine[i-1]!=='\\') q = null;
+      } else {
+        if(c==="'" || c==='"') { q = c; clean += c; }
+        else if(c==='#' && (i===0 || /\s/.test(rawLine[i-1]))) break;
+        else clean += c;
+      }
+    }
+    clean = clean.trim();
+    if(!clean) continue;
+    // Split on unquoted ; except inside (( ... )) or case ;;
+    if(clean.startsWith('for ((') || clean.includes(';;')){
+      stmts.push(clean);
+      continue;
+    }
+    let part = '', sq = null, parenDepth = 0;
+    for(let i=0; i<clean.length; i++){
+      const c = clean[i];
+      if(sq){ part += c; if(c===sq && clean[i-1]!=='\\') sq=null; }
+      else {
+        if(c==="'" || c==='"'){ sq=c; part+=c; }
+        else if(c==='('){ parenDepth++; part+=c; }
+        else if(c===')'){ parenDepth=Math.max(0,parenDepth-1); part+=c; }
+        else if(c===';' && parenDepth===0){
+          if(part.trim()) stmts.push(part.trim());
+          part = '';
+        } else part += c;
+      }
+    }
+    if(part.trim()) stmts.push(part.trim());
+  }
+  return stmts;
+}
+
+async function evalTestBracket(condText, env){
+  // Supports compound [ A ] || [ B ] and [ A ] && [ B ]
+  if(/\]\s*\|\|\s*\[/.test(condText)){
+    const parts = condText.split(/\]\s*\|\|\s*\[/);
+    for(const p of parts){ if(await evalTestBracket(p.replace(/^\[|\]$/g,''), env)) return true; }
+    return false;
+  }
+  if(/\]\s*&&\s*\[/.test(condText)){
+    const parts = condText.split(/\]\s*&&\s*\[/);
+    for(const p of parts){ if(!(await evalTestBracket(p.replace(/^\[|\]$/g,''), env))) return false; }
+    return true;
+  }
+  const inner = condText.replace(/^\[\s*/, '').replace(/\s*\]$/, '').trim();
+  const toks = (await tokenizeAsync(inner, env)).map(t=>t.text);
+  let idx = 0, negate = false;
+  if(toks[idx]==='!'){ negate = true; idx++; }
+  const rem = toks.slice(idx);
+  let res = false;
+  if(rem.length===1){
+    res = rem[0]!=='';
+  } else if(rem.length===2){
+    const [op, val] = rem;
+    if(op==='-z') res = val==='';
+    else if(op==='-n') res = val!=='';
+    else if(op==='-f'){ const r = resolvePath(val); res = !!(r.node && r.node.type==='file'); }
+    else if(op==='-d'){ const r = resolvePath(val); res = !!(r.node && r.node.type==='dir'); }
+    else if(op==='-e'){ const r = resolvePath(val); res = !!r.node; }
+  } else if(rem.length>=3){
+    const [a, op, b] = rem;
+    if(op==='==' || op==='=') res = (a===b);
+    else if(op==='!=') res = (a!==b);
+    else {
+      const na = parseFloat(a)||0, nb = parseFloat(b)||0;
+      if(op==='-eq') res = na===nb;
+      else if(op==='-ne') res = na!==nb;
+      else if(op==='-lt') res = na<nb;
+      else if(op==='-le') res = na<=nb;
+      else if(op==='-gt') res = na>nb;
+      else if(op==='-ge') res = na>=nb;
+    }
+  }
+  return negate ? !res : res;
+}
+
+async function evalCondition(condStr, env){
+  const c = condStr.trim();
+  if(c==='true') return true;
+  if(c==='false') return false;
+  if(c.startsWith('[')) return await evalTestBracket(c, env);
+  // Command condition e.g. `if cmp -s "$f1" "$f2"`
+  const res = await execShellLine(c, env, true);
+  return res.code === 0;
+}
+
+function findBlockEnd(stmts, startIdx, openKw, closeKw){
+  let depth = 1, i = startIdx;
+  while(i < stmts.length){
+    const s = stmts[i];
+    if(openKw==='if' && s.startsWith('if ')) depth++;
+    else if(openKw==='loop' && (s.startsWith('while ') || s.startsWith('for '))) depth++;
+    else if(openKw==='case' && s.startsWith('case ')) depth++;
+    if(s===closeKw || s.startsWith(closeKw+' ')){
+      depth--;
+      if(depth===0) return i;
+    }
+    i++;
+  }
+  return stmts.length - 1;
+}
+
+async function execScriptBlock(stmts, env, ctx){
+  let i = 0;
+  const MAX_ITERS = 50000;
+  while(i < stmts.length){
+    const stmt = stmts[i];
+    if(stmt==='then' || stmt==='do'){ i++; continue; }
+
+    // exit
+    if(stmt==='exit' || stmt.startsWith('exit ')){
+      const code = parseInt(stmt.split(/\s+/)[1], 10) || 0;
+      return {signal:'exit', code};
+    }
+    if(stmt==='break') return {signal:'break', code:0};
+    if(stmt==='continue') return {signal:'continue', code:0};
+
+    // if ... then ... elif ... else ... fi
+    if(stmt.startsWith('if ')){
+      const endIdx = findBlockEnd(stmts, i+1, 'if', 'fi');
+      // Collect branches
+      const branches = [];
+      let curCond = stmt.slice(3).replace(/\bthen$/,'').trim();
+      let curBody = [];
+      let depth = 0;
+      for(let k=i+1; k<endIdx; k++){
+        const s = stmts[k];
+        if(s.startsWith('if ')) depth++;
+        else if(s==='fi') depth--;
+        if(depth===0 && s==='then') continue;
+        if(depth===0 && s.startsWith('elif ')){
+          branches.push({cond:curCond, body:curBody});
+          curCond = s.slice(5).replace(/\bthen$/,'').trim();
+          curBody = [];
+          continue;
+        }
+        if(depth===0 && s==='else'){
+          branches.push({cond:curCond, body:curBody});
+          curCond = null;
+          curBody = [];
+          continue;
+        }
+        curBody.push(s);
+      }
+      branches.push({cond:curCond, body:curBody});
+
+      for(const br of branches){
+        if(br.cond===null || await evalCondition(br.cond, env)){
+          const r = await execScriptBlock(br.body, env, ctx);
+          if(r.signal) return r;
+          break;
+        }
+      }
+      i = endIdx + 1;
+      continue;
+    }
+
+    // while ... do ... done [< file]
+    if(stmt.startsWith('while ')){
+      const endIdx = findBlockEnd(stmts, i+1, 'loop', 'done');
+      const condStr = stmt.slice(6).replace(/\bdo$/,'').trim();
+      const doneLine = stmts[endIdx] || 'done';
+      const body = stmts.slice(i+1, endIdx).filter((s,idx)=> !(idx===0 && s==='do'));
+
+      // Check for `done < file`
+      const redirM = /^done\s*<\s*(.+)$/.exec(doneLine);
+      let prevFileLines = env._fileStdinLines;
+      if(redirM){
+        const toks = await tokenizeAsync(redirM[1], env);
+        const fpath = toks[0] ? toks[0].text : '';
+        const {node, err} = resolvePath(fpath);
+        if(err || !node || node.type==='dir'){
+          ctx.err(`bash: ${fpath}: No such file or directory`);
+          return {signal:null, code:1};
+        }
+        env._fileStdinLines = splitLines(node.content||'');
+        env._fileStdinIdx = 0;
+      }
+
+      let iters = 0;
+      while(iters++ < MAX_ITERS){
+        if(redirM){
+          if(env._fileStdinIdx >= env._fileStdinLines.length) break;
+          const cr = await execScriptBlock([condStr], env, ctx);
+          if(cr.code !== 0 || cr.signal==='break') break;
+        } else {
+          if(!(await evalCondition(condStr, env))) break;
+        }
+        const r = await execScriptBlock(body, env, ctx);
+        if(r.signal==='exit') { env._fileStdinLines = prevFileLines; return r; }
+        if(r.signal==='break') break;
+      }
+      if(redirM) env._fileStdinLines = prevFileLines;
+      i = endIdx + 1;
+      continue;
+    }
+
+    // for (( init; cond; step )) do ... done  OR  for var in list do ... done
+    if(stmt.startsWith('for ')){
+      const endIdx = findBlockEnd(stmts, i+1, 'loop', 'done');
+      const body = stmts.slice(i+1, endIdx).filter((s,idx)=> !(idx===0 && s==='do'));
+      const cStyleM = /^for\s*\(\((.+)\)\)\s*(?:do)?$/.exec(stmt);
+      if(cStyleM){
+        const [initE, condE, stepE] = cStyleM[1].split(';').map(s=>s.trim());
+        if(initE) evalBashArith(initE, env);
+        let iters = 0;
+        while(iters++ < MAX_ITERS && (!condE || evalBashArith(condE, env))){
+          const r = await execScriptBlock(body, env, ctx);
+          if(r.signal==='exit') return r;
+          if(r.signal==='break') break;
+          if(stepE) evalBashArith(stepE, env);
+        }
+      } else {
+        const forInM = /^for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+?)(?:\s+do)?$/.exec(stmt);
+        if(forInM){
+          const varName = forInM[1];
+          const items = (await tokenizeAsync(forInM[2], env)).map(t=>t.text);
+          for(const item of items){
+            env[varName] = item;
+            const r = await execScriptBlock(body, env, ctx);
+            if(r.signal==='exit') return r;
+            if(r.signal==='break') break;
+          }
+        }
+      }
+      i = endIdx + 1;
+      continue;
+    }
+
+    // case expr in ... esac
+    if(stmt.startsWith('case ')){
+      const endIdx = findBlockEnd(stmts, i+1, 'case', 'esac');
+      const caseM = /^case\s+(.+?)\s+in$/.exec(stmt);
+      const val = caseM ? ((await tokenizeAsync(caseM[1], env))[0]?.text || '') : '';
+      const inner = stmts.slice(i+1, endIdx);
+      const arms = [];
+      let curPat = null, curBody = [];
+      for(const line of inner){
+        // Handle single-line arm: pat) cmd ;;
+        const oneLine = /^([^)]+)\)\s*(.+?)\s*;;$/.exec(line);
+        if(curPat===null && oneLine){
+          arms.push({pat: oneLine[1].trim(), body: [oneLine[2].trim()]});
+          continue;
+        }
+        const patStart = /^([^)]+)\)\s*(.*)$/.exec(line);
+        if(curPat===null && patStart){
+          curPat = patStart[1].trim();
+          curBody = [];
+          if(patStart[2].trim()) curBody.push(patStart[2].trim());
+          continue;
+        }
+        if(line===';;'){
+          arms.push({pat: curPat, body: curBody});
+          curPat = null; curBody = [];
+          continue;
+        }
+        if(line.endsWith(';;')){
+          const b = line.slice(0,-2).trim();
+          if(b) curBody.push(b);
+          arms.push({pat: curPat, body: curBody});
+          curPat = null; curBody = [];
+          continue;
+        }
+        if(curPat!==null) curBody.push(line);
+      }
+      if(curPat!==null) arms.push({pat: curPat, body: curBody});
+
+      for(const arm of arms){
+        const pats = arm.pat.split('|').map(p=>p.trim().replace(/^\\/, ''));
+        const matched = pats.some(p => p==='*' || globToRegex(p).test(val));
+        if(matched){
+          const r = await execScriptBlock(arm.body, env, ctx);
+          if(r.signal) return r;
+          break;
+        }
+      }
+      i = endIdx + 1;
+      continue;
+    }
+
+    // Simple statement: read, var assignment, or normal command
+    if(stmt==='read' || stmt.startsWith('read ') || /^[A-Za-z_][A-Za-z0-9_]*=.*\bread\b/.test(stmt)){
+      let ifs = null, rest = stmt;
+      const ifsM = /^IFS=(?:'([^']*)'|"([^"]*)"|([^\s]*))\s+(.*)$/.exec(stmt);
+      if(ifsM){ ifs = ifsM[1] ?? ifsM[2] ?? ifsM[3]; rest = ifsM[4]; }
+      const rToks = rest.split(/\s+/).filter(t=> t!=='read' && t!=='-r');
+      let lineVal = null;
+      if(env._fileStdinLines){
+        if(env._fileStdinIdx < env._fileStdinLines.length){
+          lineVal = env._fileStdinLines[env._fileStdinIdx++];
+        } else {
+          return {signal:'break', code:1};
+        }
+      } else {
+        lineVal = await ctx.readLine();
+        if(lineVal === null) return {signal:'break', code:1};
+      }
+      if(rToks.length===1){
+        env[rToks[0]] = lineVal;
+      } else if(rToks.length>1){
+        const parts = ifs ? lineVal.split(ifs) : lineVal.trim().split(/\s+/);
+        rToks.forEach((v, idx)=>{
+          if(idx===rToks.length-1) env[v] = parts.slice(idx).join(ifs || ' ');
+          else env[v] = parts[idx] || '';
+        });
+      }
+      i++; continue;
+    }
+
+    // Variable assignment: var=value (without command)
+    const assignM = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(stmt);
+    if(assignM){
+      const varName = assignM[1];
+      const rhsRaw = assignM[2];
+      const toks = await tokenizeAsync(rhsRaw, env);
+      env[varName] = toks.map(t=>t.text).join(' ');
+      i++; continue;
+    }
+
+    const res = await execShellLine(stmt, env, false, ctx);
+    env['?'] = String(res.code);
+    i++;
+  }
+  return {signal:null, code:0};
+}
+
+async function runScriptFile(scriptPath, scriptArgs, ctx, requireExecPerm){
+  const {node, err} = resolvePath(scriptPath);
+  if(err){ ctx.err(`bash: ${scriptPath}: ${err}`); return 127; }
+  if(node.type==='dir'){ ctx.err(`bash: ${scriptPath}: Is a directory`); return 126; }
+  if(requireExecPerm && node.perms[3]!=='x'){
+    ctx.err(`bash: ${scriptPath}: Permission denied (run: chmod +x ${scriptPath})`);
+    return 126;
+  }
+  const env = {
+    '0': scriptPath,
+    '#': String(scriptArgs.length),
+    '@': scriptArgs.join(' '),
+    '?': '0',
+    _posArgs: scriptArgs
+  };
+  scriptArgs.forEach((a, idx)=> env[String(idx+1)] = a);
+  const stmts = splitStatements(node.content || '');
+  const res = await execScriptBlock(stmts, env, ctx);
+  return res.code || 0;
+}
+
+async function cmd_bash(args, ctx){
+  if(args.length===0){ ctx.err('bash: missing script file'); return 1; }
+  return await runScriptFile(args[0], args.slice(1), ctx, false);
+}
+
 
 </script>
 </body>
