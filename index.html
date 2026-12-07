@@ -1052,6 +1052,375 @@ edSaveBtn.addEventListener('click', ()=> saveEditor());
 edSaveExitBtn.addEventListener('click', ()=> closeEditor(true));
 edCancelBtn.addEventListener('click', ()=> closeEditor(false));
 
+/* ============ TOKENIZER & GLOB HELPERS ============ */
+function expandShellVars(s, env){
+  return s.replace(/\$\{#([A-Za-z_][A-Za-z0-9_]*)\}|\$\{([A-Za-z_][A-Za-z0-9_]*):([^:}]+):([^}]+)\}|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@#?])/g,
+    (_, lenVar, subVar, offExpr, lenExpr, braceVar, simpleVar)=>{
+      if(lenVar){ return String((getEnv(env, lenVar)||'').length); }
+      if(subVar){
+        const str = getEnv(env, subVar) || '';
+        const off = evalArith(offExpr, env);
+        const len = evalArith(lenExpr, env);
+        return str.substr(off, len);
+      }
+      const key = braceVar || simpleVar;
+      return getEnv(env, key);
+    });
+}
+
+function getEnv(env, key){
+  if(key==='HOME') return '~';
+  if(key==='USER') return 'student';
+  if(key==='PWD') return pathOf(cwd);
+  if(env && Object.prototype.hasOwnProperty.call(env, key)) return String(env[key]);
+  return '';
+}
+
+function evalArith(expr, env){
+  const expanded = expandShellVars(expr, env);
+  // Replace bare variable names with their integer values
+  const jsExpr = expanded.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g, (m)=>{
+    const v = getEnv(env, m);
+    return v==='' ? '0' : String(parseInt(v, 10) || 0);
+  });
+  if(!/^[\d\s+\-*/%()<>!=&|?:]+$/.test(jsExpr)) return 0;
+  try {
+    // Integer division like bash $(( a / b ))
+    const safe = jsExpr.replace(/([^/])\/([^/])/g, '$1/$2');
+    const fn = new Function(`
+      const _idiv = (a, b) => b===0 ? 0 : Math.trunc(a / b);
+      return (${transformIntDiv(safe)});
+    `);
+    return Math.trunc(Number(fn())) || 0;
+  } catch { return 0; }
+}
+
+function transformIntDiv(s){
+  // Rewrite a / b cleanly only when simple, or evaluate via AST? Use simple recursive-descent parser for arithmetic!
+  return s;
+}
+
+function evalBashArith(expr, env){
+  const expanded = expandShellVars(expr, env);
+  let pos = 0;
+  const s = expanded.trim();
+  function skipWs(){ while(pos<s.length && /\s/.test(s[pos])) pos++; }
+  function parseExpr(){ return parseAssign(); }
+  function parseAssign(){
+    skipWs();
+    const save = pos;
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*(\+\+|--|\+=|-=|=)(?!=)/.exec(s.slice(pos));
+    if(m){
+      const name = m[1], op = m[2];
+      pos += m[0].length;
+      const cur = parseInt(getEnv(env, name), 10) || 0;
+      if(op==='++'){ if(env) env[name] = String(cur+1); return cur; }
+      if(op==='--'){ if(env) env[name] = String(cur-1); return cur; }
+      const rhs = parseAssign();
+      const next = op==='=' ? rhs : op==='+=' ? cur+rhs : cur-rhs;
+      if(env) env[name] = String(next);
+      return next;
+    }
+    pos = save;
+    return parseOr();
+  }
+  function parseOr(){
+    let v = parseAnd();
+    while(true){ skipWs(); if(s.slice(pos,pos+2)==='||'){ pos+=2; const r=parseAnd(); v = (v||r)?1:0; } else break; }
+    return v;
+  }
+  function parseAnd(){
+    let v = parseCmp();
+    while(true){ skipWs(); if(s.slice(pos,pos+2)==='&&'){ pos+=2; const r=parseCmp(); v = (v&&r)?1:0; } else break; }
+    return v;
+  }
+  function parseCmp(){
+    let v = parseAdd();
+    while(true){
+      skipWs();
+      const m = /^(<=|>=|==|!=|<|>)/.exec(s.slice(pos));
+      if(!m) break;
+      pos += m[1].length;
+      const r = parseAdd();
+      if(m[1]==='<=') v = v<=r?1:0;
+      else if(m[1]==='>=') v = v>=r?1:0;
+      else if(m[1]==='==') v = v===r?1:0;
+      else if(m[1]==='!=') v = v!==r?1:0;
+      else if(m[1]==='<') v = v<r?1:0;
+      else if(m[1]==='>') v = v>r?1:0;
+    }
+    return v;
+  }
+  function parseAdd(){
+    let v = parseMul();
+    while(true){
+      skipWs();
+      if(s[pos]==='+'){ pos++; v += parseMul(); }
+      else if(s[pos]==='-'){ pos++; v -= parseMul(); }
+      else break;
+    }
+    return v;
+  }
+  function parseMul(){
+    let v = parseUnary();
+    while(true){
+      skipWs();
+      if(s[pos]==='*'){ pos++; v *= parseUnary(); }
+      else if(s[pos]==='/'){ pos++; const d=parseUnary(); v = d===0?0:Math.trunc(v/d); }
+      else if(s[pos]==='%'){ pos++; const d=parseUnary(); v = d===0?0:(v%d); }
+      else break;
+    }
+    return v;
+  }
+  function parseUnary(){
+    skipWs();
+    if(s[pos]==='+'){ pos++; return parseUnary(); }
+    if(s[pos]==='-'){ pos++; return -parseUnary(); }
+    if(s[pos]==='!'){ pos++; return parseUnary()?0:1; }
+    return parseAtom();
+  }
+  function parseAtom(){
+    skipWs();
+    if(s[pos]==='('){ pos++; const v=parseExpr(); skipWs(); if(s[pos]===')') pos++; return v; }
+    const numM = /^\d+/.exec(s.slice(pos));
+    if(numM){ pos+=numM[0].length; return parseInt(numM[0],10); }
+    const idM = /^(\+\+|--)?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(pos));
+    if(idM){
+      pos += idM[0].length;
+      let v = parseInt(getEnv(env, idM[2]), 10) || 0;
+      if(idM[1]==='++'){ v++; if(env) env[idM[2]] = String(v); }
+      else if(idM[1]==='--'){ v--; if(env) env[idM[2]] = String(v); }
+      return v;
+    }
+    return 0;
+  }
+  return parseExpr();
+}
+
+async function expandStringAsync(str, env){
+  // Expand $(...), $((...)), and $vars in order (handles nested $(...) cleanly)
+  let out = '';
+  let i = 0;
+  while(i < str.length){
+    if(str[i]==='\\' && i+1<str.length){
+      if('$`"\\'.includes(str[i+1])){ out += str[i+1]; i+=2; continue; }
+      out += str[i++]; continue;
+    }
+    if(str.slice(i, i+3)==='$(('){
+      // Find matching ))
+      let depth = 1, j = i+3;
+      while(j < str.length && depth > 0){
+        if(str.slice(j,j+2)==='((') { depth++; j+=2; continue; }
+        if(str.slice(j,j+2)==='))') { depth--; if(depth===0) break; j+=2; continue; }
+        j++;
+      }
+      const inner = str.slice(i+3, j);
+      const innerExpanded = inner.includes('$(') ? await expandStringAsync(inner, env) : inner;
+      out += String(evalBashArith(innerExpanded, env));
+      i = j + 2;
+      continue;
+    }
+    if(str.slice(i, i+2)==='$('){
+      // Find matching )
+      let depth = 1, j = i+2, q = null;
+      while(j < str.length && depth > 0){
+        const c = str[j];
+        if(q){ if(c===q && str[j-1]!=='\\') q=null; }
+        else {
+          if(c==="'" || c==='"') q=c;
+          else if(c==='(') depth++;
+          else if(c===')') depth--;
+        }
+        j++;
+      }
+      const cmdInner = str.slice(i+2, j-1);
+      const res = await execShellLine(cmdInner, env, true);
+      out += res.stdout.replace(/\n+$/, '');
+      i = j;
+      continue;
+    }
+    if(str[i]==='$'){
+      const rest = str.slice(i);
+      const m = /^\$\{#([A-Za-z_][A-Za-z0-9_]*)\}|^\$\{([A-Za-z_][A-Za-z0-9_]*):([^:}]+):([^}]+)\}|^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*|[0-9@#?])/.exec(rest);
+      if(m){
+        if(m[1]) out += String((getEnv(env, m[1])||'').length);
+        else if(m[2]){
+          const s = getEnv(env, m[2])||'';
+          out += s.substr(evalBashArith(m[3], env), evalBashArith(m[4], env));
+        } else {
+          out += getEnv(env, m[5] || m[6]);
+        }
+        i += m[0].length;
+        continue;
+      }
+    }
+    out += str[i++];
+  }
+  return out;
+}
+
+async function tokenizeAsync(line, env){
+  const tokens = [];
+  let cur = '';
+  let inCur = false;
+  let wasQuoted = false;
+  let isAtArray = false;
+  let i = 0;
+
+  function pushCur(){
+    if(inCur){
+      if(isAtArray){
+        const arr = (env && env._posArgs) ? env._posArgs : [];
+        arr.forEach(a => tokens.push({text:a, quoted:true, op:false}));
+      } else {
+        tokens.push({text:cur, quoted:wasQuoted, op:false});
+      }
+      cur = ''; inCur = false; wasQuoted = false; isAtArray = false;
+    }
+  }
+
+  while(i < line.length){
+    const ch = line[i];
+    if(/\s/.test(ch)){ pushCur(); i++; continue; }
+    if(ch==='#'){
+      if(!inCur) break; // comment starts at token boundary
+    }
+    if(line.slice(i, i+2)==='>>' || line.slice(i, i+2)==='&&' || line.slice(i, i+2)==='||'){
+      pushCur();
+      tokens.push({text:line.slice(i,i+2), quoted:false, op:true});
+      i += 2; continue;
+    }
+    if(ch==='|' || ch==='>' || ch==='<' || ch===';'){
+      pushCur();
+      tokens.push({text:ch, quoted:false, op:true});
+      i++; continue;
+    }
+    if(ch==="'"){
+      inCur = true; wasQuoted = true; i++;
+      while(i < line.length && line[i]!=="'") cur += line[i++];
+      if(i >= line.length) throw new Error('unterminated single quote');
+      i++; continue;
+    }
+    function scanDollarSub(pos){
+      if(line.slice(pos,pos+3)==='$(('){
+        let d=1, j=pos+3;
+        while(j<line.length && d>0){
+          if(line.slice(j,j+2)==='(('){d++; j+=2; continue;}
+          if(line.slice(j,j+2)==='))'){d--; if(d===0){j+=2; break;} j+=2; continue;}
+          j++;
+        }
+        return j;
+      }
+      if(line.slice(pos,pos+2)==='$('){
+        let d=1, j=pos+2, q=null;
+        while(j<line.length && d>0){
+          const c = line[j];
+          if(q){ if(c===q && line[j-1]!=='\\') q=null; }
+          else { if(c==="'"||c==='"') q=c; else if(c==='(') d++; else if(c===')') d--; }
+          j++;
+        }
+        return j;
+      }
+      return -1;
+    }
+    if(ch==='"'){
+      inCur = true; wasQuoted = true; i++;
+      let raw = '';
+      while(i < line.length && line[i]!=='"'){
+        const endSub = scanDollarSub(i);
+        if(endSub!==-1){
+          raw += line.slice(i, endSub);
+          i = endSub;
+        } else if(line[i]==='\\' && i+1<line.length && '"\\$'.includes(line[i+1])){
+          if(line[i+1]==='$'){ raw += '\\$'; i+=2; }
+          else { raw += line[i+1]; i+=2; }
+        } else {
+          raw += line[i++];
+        }
+      }
+      if(i >= line.length) throw new Error('unterminated double quote');
+      i++;
+      if(raw==='$@' && cur===''){ isAtArray = true; }
+      else cur += await expandStringAsync(raw, env);
+      continue;
+    }
+    if(ch==='\\' && i+1<line.length){
+      inCur = true; wasQuoted = true;
+      cur += line[i+1]; i+=2; continue;
+    }
+    // Unquoted segment (may contain $(...), $((...)), $var)
+    inCur = true;
+    let raw = '';
+    while(i < line.length && !/[\s'"|><;\\]/.test(line[i]) && line.slice(i,i+2)!=='&&' && line.slice(i,i+2)!=='||'){
+      const endSub = scanDollarSub(i);
+      if(endSub!==-1){
+        raw += line.slice(i, endSub);
+        i = endSub;
+      } else {
+        raw += line[i++];
+      }
+    }
+    cur += await expandStringAsync(raw, env);
+  }
+  pushCur();
+  return tokens;
+}
+
+function globToRegex(pat){
+  let re = '^';
+  for(const c of pat){
+    if(c==='*') re += '.*';
+    else if(c==='?') re += '.';
+    else re += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(re + '$');
+}
+
+function expandGlobToken(tok, cmdName, prevToken){
+  if(tok.quoted) return [tok.text];
+  const s = tok.text;
+  if(!s.includes('*') && !s.includes('?')) return [s];
+  if(cmdName==='find' && (prevToken==='-name' || prevToken==='-iname')) return [s];
+  const {parentPath, childName} = splitParentChild(s);
+  const {node:dir, err} = resolvePath(parentPath);
+  if(err || !dir || dir.type!=='dir') return [s];
+  const re = globToRegex(childName);
+  const showHidden = childName.startsWith('.');
+  const matches = Object.keys(dir.children)
+    .filter(name => (showHidden || !name.startsWith('.')) && re.test(name))
+    .sort((a,b)=>a.localeCompare(b))
+    .map(name => parentPath ? (parentPath.endsWith('/') ? parentPath + name : parentPath + '/' + name) : name);
+  return matches.length > 0 ? matches : [s];
+}
+
+function splitChains(tokens){
+  const chains = [];
+  let cur = [];
+  let nextCond = 'always';
+  for(const tok of tokens){
+    if(tok.op && (tok.text===';' || tok.text==='&&' || tok.text==='||')){
+      chains.push({cond: nextCond, tokens: cur});
+      cur = [];
+      nextCond = tok.text==='&&' ? 'and' : tok.text==='||' ? 'or' : 'always';
+    } else {
+      cur.push(tok);
+    }
+  }
+  if(cur.length>0 || chains.length>0) chains.push({cond: nextCond, tokens: cur});
+  return chains;
+}
+
+function splitPipeline(tokens){
+  const stages = [];
+  let cur = [];
+  for(const tok of tokens){
+    if(tok.op && tok.text==='|'){ stages.push(cur); cur = []; }
+    else cur.push(tok);
+  }
+  stages.push(cur);
+  return stages;
+}
+
 
 </script>
 </body>
