@@ -1885,6 +1885,335 @@ function cmd_find(args, ctx){
   return 0;
 }
 
+function cmd_grep(args, ctx, fixedDefault=false){
+  let flags = fixedDefault ? 'F' : '';
+  const positional = [];
+  for(const a of args){
+    if(a.startsWith('-') && a.length>1) flags += a.slice(1);
+    else positional.push(a);
+  }
+  const recursive = flags.includes('r') || flags.includes('R');
+  const ignoreCase = flags.includes('i');
+  const showLineNum = flags.includes('n');
+  const invert = flags.includes('v');
+  const countOnly = flags.includes('c');
+  const fixedStr = flags.includes('F');
+
+  if(positional.length<1){ ctx.err('grep: missing pattern'); return 1; }
+  const rawPat = positional[0];
+  let matcher;
+  if(fixedStr){
+    const needle = ignoreCase ? rawPat.toLowerCase() : rawPat;
+    matcher = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+  } else {
+    try {
+      const re = new RegExp(rawPat, ignoreCase ? 'i' : '');
+      matcher = (line) => re.test(line);
+    } catch {
+      const needle = ignoreCase ? rawPat.toLowerCase() : rawPat;
+      matcher = (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+    }
+  }
+
+  const pathsArgs = positional.slice(1);
+  let totalMatches = 0;
+
+  function searchContent(text, label, showLabel){
+    const lines = splitLines(text);
+    let count = 0;
+    lines.forEach((line, i)=>{
+      const matched = matcher(line);
+      if(invert ? !matched : matched){
+        count++; totalMatches++;
+        if(!countOnly){
+          const prefix = (showLabel ? label+':' : '') + (showLineNum ? (i+1)+':' : '');
+          ctx.out(prefix + line);
+        }
+      }
+    });
+    if(countOnly) ctx.out((showLabel ? label+':' : '') + count);
+  }
+
+  if(pathsArgs.length===0){
+    if(ctx.stdin!==null && !recursive){ searchContent(ctx.stdin, '', false); return totalMatches>0 ? 0 : 1; }
+    if(recursive){
+      (function walkDir(node, label){
+        Object.keys(node.children).sort().forEach(k=>{
+          const child = node.children[k], p = label+'/'+k;
+          if(child.type==='file') searchContent(child.content||'', p, true);
+          else walkDir(child, p);
+        });
+      })(cwd, '.');
+      return totalMatches>0 ? 0 : 1;
+    }
+    ctx.err('grep: missing file operand'); return 1;
+  }
+
+  const showLabel = recursive || pathsArgs.length>1;
+  let hadErr = false;
+  function walkTarget(node, label){
+    if(node.type==='file') searchContent(node.content||'', label, showLabel);
+    else if(recursive){
+      Object.keys(node.children).sort().forEach(k=> walkTarget(node.children[k], (label==='/'?'':label)+'/'+k));
+    } else {
+      ctx.err(`grep: ${label}: Is a directory (use -r)`); hadErr = true;
+    }
+  }
+  pathsArgs.forEach(p=>{
+    const {node, err} = resolvePath(p);
+    if(err){ ctx.err('grep: '+err); hadErr=true; return; }
+    walkTarget(node, p);
+  });
+  if(hadErr) return 1;
+  return totalMatches>0 ? 0 : 1;
+}
+
+function applySymbolicMode(curPerms, spec){
+  const rwx = curPerms.slice(1).split('');
+  for(const clause of spec.split(',')){
+    const m = /^([ugoa]*)([+-=])([rwx]*)$/.exec(clause);
+    if(!m) return null;
+    const who = m[1] || 'a', op = m[2], perms = m[3];
+    const targets = [];
+    if(who.includes('u') || who.includes('a')) targets.push(0);
+    if(who.includes('g') || who.includes('a')) targets.push(3);
+    if(who.includes('o') || who.includes('a')) targets.push(6);
+    for(const base of targets){
+      if(op==='='){ rwx[base]='-'; rwx[base+1]='-'; rwx[base+2]='-'; }
+      if(perms.includes('r')) rwx[base] = (op==='-') ? '-' : 'r';
+      if(perms.includes('w')) rwx[base+1] = (op==='-') ? '-' : 'w';
+      if(perms.includes('x')) rwx[base+2] = (op==='-') ? '-' : 'x';
+    }
+  }
+  return curPerms[0] + rwx.join('');
+}
+
+function permsToOctal(perms){
+  const s = perms.slice(1);
+  let out = '';
+  for(let i=0; i<9; i+=3){
+    const n = (s[i]==='r'?4:0) + (s[i+1]==='w'?2:0) + (s[i+2]==='x'?1:0);
+    out += String(n);
+  }
+  return out;
+}
+
+function cmd_chmod(args, ctx){
+  let recursive = false;
+  const rest = [];
+  for(const a of args){
+    if(a==='-R' || a==='-r') recursive = true;
+    else rest.push(a);
+  }
+  if(rest.length<2){ ctx.err('chmod: missing operand'); return 1; }
+  const mode = rest[0], targets = rest.slice(1);
+  const isNumeric = /^[0-7]{3}$/.test(mode);
+  const map = ['---','--x','-w-','-wx','r--','r-x','rw-','rwx'];
+
+  function updateNode(n){
+    if(isNumeric){
+      n.perms = (n.type==='dir'?'d':'-') + mode.split('').map(d=>map[parseInt(d,10)]).join('');
+    } else {
+      const next = applySymbolicMode(n.perms, mode);
+      if(!next) return false;
+      n.perms = next;
+    }
+    if(recursive && n.type==='dir'){
+      for(const k in n.children) updateNode(n.children[k]);
+    }
+    return true;
+  }
+  let code = 0;
+  targets.forEach(t=>{
+    const {node, err} = resolvePath(t);
+    if(err){ ctx.err('chmod: '+err); code=1; return; }
+    if(!updateNode(node)){ ctx.err(`chmod: invalid mode: '${mode}'`); code=1; }
+  });
+  return code;
+}
+
+function cmd_stat(args, ctx){
+  let fmt = null;
+  const files = [];
+  for(let i=0; i<args.length; i++){
+    if(args[i]==='-c' && i+1<args.length) fmt = args[++i];
+    else if(args[i].startsWith('-c') && args[i].length>2) fmt = args[i].slice(2);
+    else files.push(args[i]);
+  }
+  if(files.length===0){ ctx.err('stat: missing operand'); return 1; }
+  let code = 0;
+  files.forEach(f=>{
+    const {node, err} = resolvePath(f);
+    if(err){ ctx.err('stat: '+err); code=1; return; }
+    const sz = fileSize(node);
+    const oct = permsToOctal(node.perms);
+    const dt = (node.mtime || new Date()).toISOString().replace('T',' ').replace('Z',' +0530');
+    if(fmt!==null){
+      const rendered = fmt
+        .replace(/%a/g, oct)
+        .replace(/%A/g, node.perms)
+        .replace(/%s/g, String(sz))
+        .replace(/%U/g, 'student')
+        .replace(/%G/g, 'student')
+        .replace(/%y/g, dt)
+        .replace(/%n/g, f);
+      ctx.out(rendered);
+    } else {
+      ctx.out(`  File: ${f}\n  Size: ${sz}\t${node.type==='dir'?'directory':'regular file'}\nAccess: (0${oct}/${node.perms})  Uid: ( 1000/ student)   Gid: ( 1000/ student)\nModify: ${dt}`);
+    }
+  });
+  return code;
+}
+
+function cmd_file(args, ctx){
+  let brief = false;
+  const files = [];
+  for(const a of args){
+    if(a==='-b') brief = true;
+    else files.push(a);
+  }
+  if(files.length===0){ ctx.err('file: missing operand'); return 1; }
+  let code = 0;
+  files.forEach(f=>{
+    const {node, err} = resolvePath(f);
+    if(err){ ctx.err('file: '+err); code=1; return; }
+    let desc;
+    if(node.type==='dir') desc = 'directory';
+    else if(fileSize(node)===0) desc = 'empty';
+    else if((node.content||'').startsWith('#!/bin/bash') || (node.content||'').startsWith('#!/bin/sh')) desc = 'Bourne-Again shell script, ASCII text executable';
+    else if((node.content||'').includes('\0')) desc = 'data';
+    else desc = 'ASCII text';
+    ctx.out(brief ? desc : `${f}: ${desc}`);
+  });
+  return code;
+}
+
+function cmd_cmp(args, ctx){
+  let silent = false;
+  const files = [];
+  for(const a of args){
+    if(a==='-s' || a==='-q') silent = true;
+    else files.push(a);
+  }
+  if(files.length<2){ ctx.err('cmp: missing operand'); return 1; }
+  const r1 = resolvePath(files[0]), r2 = resolvePath(files[1]);
+  if(r1.err){ if(!silent) ctx.err('cmp: '+r1.err); return 2; }
+  if(r2.err){ if(!silent) ctx.err('cmp: '+r2.err); return 2; }
+  const c1 = r1.node.content || '', c2 = r2.node.content || '';
+  if(c1===c2 && fileSize(r1.node)===fileSize(r2.node)) return 0;
+  const minLen = Math.min(c1.length, c2.length);
+  let bytePos = 1, lineNum = 1;
+  for(let i=0; i<minLen; i++){
+    if(c1[i]!==c2[i]) break;
+    if(c1[i]==='\n') lineNum++;
+    bytePos++;
+  }
+  if(!silent) ctx.out(`${files[0]} ${files[1]} differ: byte ${bytePos}, line ${lineNum}`);
+  return 1;
+}
+
+function cmd_wc(args, ctx){
+  let flags = '';
+  const targets = [];
+  for(const a of args){
+    if(a.startsWith('-') && a.length>1) flags += a.slice(1);
+    else targets.push(a);
+  }
+  const onlyL = flags.includes('l'), onlyW = flags.includes('w');
+  const onlyC = flags.includes('c') || flags.includes('m');
+  const showAll = !onlyL && !onlyW && !onlyC;
+
+  function formatCounts(content, label){
+    const lines = (content.match(/\n/g) || []).length;
+    const words = content.trim()==='' ? 0 : content.trim().split(/\s+/).length;
+    const chars = content.length;
+    const cols = [];
+    if(showAll || onlyL) cols.push(String(lines));
+    if(showAll || onlyW) cols.push(String(words));
+    if(showAll || onlyC) cols.push(String(chars));
+    if(label) cols.push(label);
+    return {lines, words, chars, text: cols.join(' ')};
+  }
+  if(targets.length===0){
+    if(ctx.stdin===null){ ctx.err('wc: missing operand'); return 1; }
+    ctx.out(formatCounts(ctx.stdin, '').text); return 0;
+  }
+  let code = 0, totL=0, totW=0, totC=0, ok=0;
+  targets.forEach(t=>{
+    const {node, err} = resolvePath(t);
+    if(err){ ctx.err('wc: '+err); code=1; return; }
+    if(node.type==='dir'){ ctx.err(`wc: ${t}: Is a directory`); code=1; return; }
+    const res = formatCounts(node.content||'', t);
+    totL+=res.lines; totW+=res.words; totC+=res.chars; ok++;
+    ctx.out(res.text);
+  });
+  if(targets.length>1 && ok>1){
+    const cols = [];
+    if(showAll || onlyL) cols.push(String(totL));
+    if(showAll || onlyW) cols.push(String(totW));
+    if(showAll || onlyC) cols.push(String(totC));
+    cols.push('total');
+    ctx.out(cols.join(' '));
+  }
+  return code;
+}
+
+function cmd_head(args, ctx){ return headtail(args, true, ctx); }
+function cmd_tail(args, ctx){ return headtail(args, false, ctx); }
+function headtail(args, isHead, ctx){
+  let n = 10;
+  const targets = [];
+  for(let i=0; i<args.length; i++){
+    const a = args[i];
+    if(a==='-n'){
+      if(i+1>=args.length || isNaN(parseInt(args[i+1],10))){ ctx.err(`${isHead?'head':'tail'}: invalid number of lines`); return 1; }
+      n = Math.max(0, parseInt(args[++i], 10));
+    } else if(/^-\d+$/.test(a)){ n = Math.max(0, parseInt(a.slice(1), 10)); }
+    else if(a.startsWith('-n') && /^\d+$/.test(a.slice(2))){ n = Math.max(0, parseInt(a.slice(2), 10)); }
+    else if(a==='-f'){ /* ignore follow flag in static simulator */ }
+    else targets.push(a);
+  }
+  function emit(content){
+    const lines = splitLines(content);
+    const slice = isHead ? lines.slice(0,n) : lines.slice(Math.max(0, lines.length-n));
+    if(slice.length>0) ctx.out(slice.join('\n'));
+  }
+  if(targets.length===0){
+    if(ctx.stdin===null){ ctx.err(`${isHead?'head':'tail'}: missing file operand`); return 1; }
+    emit(ctx.stdin); return 0;
+  }
+  let code = 0;
+  targets.forEach((t, idx)=>{
+    const {node, err} = resolvePath(t);
+    if(err){ ctx.err((isHead?'head':'tail')+': '+err); code=1; return; }
+    if(node.type==='dir'){ ctx.err(`${isHead?'head':'tail'}: error reading '${t}': Is a directory`); code=1; return; }
+    if(targets.length>1){ if(idx>0) ctx.out(''); ctx.out(`==> ${t} <==`); }
+    emit(node.content||'');
+  });
+  return code;
+}
+
+function readInputText(args, ctx, cmdName){
+  const files = [], flags = [];
+  for(const a of args){
+    if(a.startsWith('-') && a.length>1) flags.push(a);
+    else files.push(a);
+  }
+  if(files.length===0){
+    if(ctx.stdin===null){ ctx.err(`${cmdName}: missing file operand`); return {text:null, flags, err:true}; }
+    return {text: ctx.stdin, flags, err:false};
+  }
+  let combined = '';
+  for(const f of files){
+    const {node, err} = resolvePath(f);
+    if(err){ ctx.err(`${cmdName}: ${err}`); return {text:null, flags, err:true}; }
+    if(node.type==='dir'){ ctx.err(`${cmdName}: ${f}: Is a directory`); return {text:null, flags, err:true}; }
+    const c = node.content || '';
+    combined += c.endsWith('\n') || c==='' ? c : c + '\n';
+  }
+  return {text: combined, flags, err:false};
+}
+
 
 </script>
 </body>
