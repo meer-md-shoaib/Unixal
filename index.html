@@ -2436,6 +2436,322 @@ function cmd_tee(args, ctx){
   return code;
 }
 
+function cmd_dd(args, ctx){
+  let ifPath = null, ofPath = null, bs = 512, count = null;
+  for(const a of args){
+    if(a.startsWith('if=')) ifPath = a.slice(3);
+    else if(a.startsWith('of=')) ofPath = a.slice(3);
+    else if(a.startsWith('bs=')) bs = parseByteSize(a.slice(3));
+    else if(a.startsWith('count=')) count = parseInt(a.slice(6), 10);
+  }
+  if(!ifPath || !ofPath){ ctx.err('dd: specify if=source and of=destination'); return 1; }
+  let totalBytes = 0, sampleContent = '';
+  if(ifPath==='/dev/zero'){
+    const nBlocks = count !== null ? count : 1;
+    totalBytes = bs * nBlocks;
+    sampleContent = '\0'.repeat(Math.min(totalBytes, 4096));
+    ctx.out(`${nBlocks}+0 records in`);
+    ctx.out(`${nBlocks}+0 records out`);
+  } else {
+    const {node:src, err} = resolvePath(ifPath);
+    if(err){ ctx.err('dd: '+err); return 1; }
+    if(src.type==='dir'){ ctx.err(`dd: error reading '${ifPath}': Is a directory`); return 1; }
+    totalBytes = fileSize(src);
+    sampleContent = src.content || '';
+    const blocks = Math.ceil(totalBytes / bs);
+    ctx.out(`${blocks}+0 records in`);
+    ctx.out(`${blocks}+0 records out`);
+  }
+  const {parentPath, childName} = splitParentChild(ofPath);
+  const {node:parent, err} = resolvePath(parentPath);
+  if(err || !parent || parent.type!=='dir'){ ctx.err('dd: '+(err||'not a directory')); return 1; }
+  parent.children[childName] = makeFile(childName, parent, sampleContent, '-rw-r--r--', totalBytes);
+  ctx.out(`${totalBytes} bytes (${formatHumanSize(totalBytes)}B) copied, 0.0081 s, 1.2 GB/s`);
+  return 0;
+}
+
+function cmd_hexdump(args, ctx){
+  const files = args.filter(a=>!a.startsWith('-'));
+  let content = ctx.stdin || '';
+  if(files.length>0){
+    const {node, err} = resolvePath(files[0]);
+    if(err){ ctx.err('hexdump: '+err); return 1; }
+    content = node.content || '';
+  }
+  const limit = Math.min(content.length, 64);
+  for(let off=0; off<limit; off+=16){
+    const slice = content.slice(off, off+16);
+    const hex = [];
+    let ascii = '';
+    for(let i=0; i<16; i++){
+      if(i < slice.length){
+        const code = slice.charCodeAt(i);
+        hex.push(code.toString(16).padStart(2,'0'));
+        ascii += (code>=32 && code<127) ? slice[i] : '.';
+      } else hex.push('  ');
+    }
+    ctx.out(`${off.toString(16).padStart(8,'0')}  ${hex.slice(0,8).join(' ')}  ${hex.slice(8).join(' ')}  |${ascii}|`);
+  }
+  ctx.out(content.length.toString(16).padStart(8,'0'));
+  return 0;
+}
+
+function cmd_df(args, ctx){
+  const flags = args.join('');
+  const human = flags.includes('h');
+  const showType = flags.includes('T');
+  if(showType){
+    ctx.out('Filesystem     Type     1K-blocks     Used Available Use% Mounted on');
+    ctx.out('/dev/sdd       ext4    1055762868  3040000 999104952   1% /');
+    ctx.out('tmpfs          tmpfs      1938740        4   1938736   1% /tmp');
+  } else if(human){
+    ctx.out('Filesystem      Size  Used Avail Use% Mounted on');
+    ctx.out('/dev/sdd       1007G  2.9G  953G   1% /');
+    ctx.out('tmpfs           1.9G  4.0K  1.9G   1% /tmp');
+  } else {
+    ctx.out('Filesystem     1K-blocks     Used Available Use% Mounted on');
+    ctx.out('/dev/sdd      1055762868  3040000 999104952   1% /');
+  }
+  return 0;
+}
+
+function dirTotalBytes(node){
+  if(node.type==='file') return Math.max(4096, fileSize(node));
+  let total = 4096;
+  for(const k in node.children) total += dirTotalBytes(node.children[k]);
+  return total;
+}
+
+function cmd_du(args, ctx){
+  let flags = '', maxDepth = null;
+  const targets = [];
+  for(const a of args){
+    if(a.startsWith('--max-depth=')) maxDepth = parseInt(a.split('=')[1], 10);
+    else if(a.startsWith('-') && a.length>1) flags += a.slice(1);
+    else targets.push(a);
+  }
+  const human = flags.includes('h'), summary = flags.includes('s'), all = flags.includes('a');
+  const fmt = (bytes) => human ? formatHumanSize(bytes) : String(Math.ceil(bytes/1024));
+  const target = targets[0] || '.';
+  const {node, err} = resolvePath(target);
+  if(err){ ctx.err('du: '+err); return 1; }
+  if(summary || node.type==='file'){
+    ctx.out(`${fmt(dirTotalBytes(node))}\t${target}`); return 0;
+  }
+  (function walk(n, p, depth){
+    if(n.type==='file'){
+      if(all) ctx.out(`${fmt(fileSize(n))}\t${p}`);
+      return;
+    }
+    if(maxDepth===null || depth < maxDepth){
+      Object.keys(n.children).sort().forEach(k=> walk(n.children[k], p+'/'+k, depth+1));
+    }
+    ctx.out(`${fmt(dirTotalBytes(n))}\t${p}`);
+  })(node, target, 0);
+  return 0;
+}
+
+function cmd_ulimit(args, ctx){
+  const f = args.join('');
+  if(f.includes('n')){ ctx.out('10240'); return 0; }
+  if(f.includes('u')){ ctx.out('15103'); return 0; }
+  if(f.includes('f')){ ctx.out('unlimited'); return 0; }
+  ctx.out('core file size          (blocks, -c) 0');
+  ctx.out('data seg size           (kbytes, -d) unlimited');
+  ctx.out('file size               (blocks, -f) unlimited');
+  ctx.out('max locked memory       (kbytes, -l) 65536');
+  ctx.out('max memory size         (kbytes, -m) unlimited');
+  ctx.out('open files                      (-n) 10240');
+  ctx.out('stack size              (kbytes, -s) 8192');
+  ctx.out('cpu time               (seconds, -t) unlimited');
+  ctx.out('max user processes              (-u) 15103');
+  ctx.out('virtual memory          (kbytes, -v) unlimited');
+  return 0;
+}
+
+function cmd_cal(args, ctx){
+  const now = new Date();
+  let month = now.getMonth();
+  let year = now.getFullYear();
+  if(args.length===1){ year = parseInt(args[0],10) || year; }
+  else if(args.length>=2){ month = (parseInt(args[0],10)||1)-1; year = parseInt(args[1],10)||year; }
+  const names = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const header = `${names[month]} ${year}`;
+  const pad = Math.max(0, Math.floor((20 - header.length)/2));
+  ctx.out(' '.repeat(pad) + header);
+  ctx.out('Su Mo Tu We Th Fr Sa');
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month+1, 0).getDate();
+  let line = '   '.repeat(firstDay);
+  for(let d=1; d<=daysInMonth; d++){
+    line += String(d).padStart(2,' ') + ' ';
+    if((firstDay + d) % 7 === 0){ ctx.out(line.trimEnd()); line = ''; }
+  }
+  if(line.trim()) ctx.out(line.trimEnd());
+  return 0;
+}
+
+function cmd_tree(args, ctx){
+  const target = args[0] || '';
+  const {node, err} = resolvePath(target);
+  if(err){ ctx.err('tree: '+err); return 1; }
+  if(node.type!=='dir'){ ctx.out(node.name); return 0; }
+  ctx.out(target || '.', `<span class="out-dir">${escapeHtml(target || '.')}</span>`);
+  let dirs = 0, files = 0;
+  function walk(n, prefix){
+    const entries = Object.values(n.children).filter(e=>!e.name.startsWith('.')).sort((a,b)=>a.name.localeCompare(b.name));
+    entries.forEach((e,i)=>{
+      const last = i===entries.length-1;
+      const connector = last ? '└── ' : '├── ';
+      if(e.type==='dir'){
+        dirs++;
+        ctx.out(prefix + connector + e.name + '/', `${escapeHtml(prefix + connector)}<span class="out-dir">${escapeHtml(e.name)}/</span>`);
+        walk(e, prefix + (last ? '    ' : '│   '));
+      } else {
+        files++;
+        const html = e.perms[3]==='x' ? `${escapeHtml(prefix+connector)}<span class="out-exec">${escapeHtml(e.name)}</span>` : escapeHtml(prefix+connector+e.name);
+        ctx.out(prefix + connector + e.name, html);
+      }
+    });
+  }
+  walk(node, '');
+  ctx.out(`\n${dirs} directories, ${files} files`);
+  return 0;
+}
+
+function cmd_who(args, ctx){
+  ctx.out(`student  tty1         ${new Date().toISOString().slice(0,16).replace('T',' ')}`);
+  return 0;
+}
+function cmd_whoami(args, ctx){ ctx.out('student'); return 0; }
+function cmd_hostname(args, ctx){ ctx.out('ubuntu-practice'); return 0; }
+function cmd_id(args, ctx){ ctx.out('uid=1000(student) gid=1000(student) groups=1000(student),27(sudo)'); return 0; }
+function cmd_uname(args, ctx){
+  const f = args.join('');
+  if(f.includes('a')) ctx.out('Linux ubuntu-practice 6.8.0-generic #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux');
+  else if(f.includes('r')) ctx.out('6.8.0-generic');
+  else if(f.includes('m')) ctx.out('x86_64');
+  else ctx.out('Linux');
+  return 0;
+}
+function cmd_which(args, ctx){
+  if(args.length===0) return 1;
+  let code = 0;
+  args.forEach(c=>{ if(COMMANDS[c]) ctx.out(`/usr/bin/${c}`); else { ctx.err(`${c} not found`); code=1; } });
+  return code;
+}
+function cmd_date(args, ctx){ ctx.out(new Date().toString()); return 0; }
+function cmd_clear(args, ctx){ pendingInlineEl = null; termEl.innerHTML=''; return 0; }
+function cmd_history(args, ctx){
+  if(args.includes('-c')){ history = []; histIdx = -1; return 0; }
+  history.forEach((h,i)=>ctx.out(`${String(i+1).padStart(4,' ')}  ${h}`));
+  return 0;
+}
+function cmd_tips(args, ctx){
+  const msg = '💡 ' + TIPS[tipIndex % TIPS.length];
+  ctx.out(msg, `<span class="out-muted">${escapeHtml(msg)}</span>`);
+  tipIndex++; return 0;
+}
+
+const MAN_PAGES = {
+  ls: 'ls [-l] [-a] [-h] [path...]  — list directory contents (-l long, -a hidden, -lh human sizes).',
+  cd: 'cd [dir | - | ~]  — change directory. "cd .." up one level, "cd -" previous folder.',
+  pwd: 'pwd  — print working directory.',
+  mkdir: 'mkdir [-p] dir...  — create directories (-p creates parents).',
+  rmdir: 'rmdir dir...  — remove empty directories.',
+  touch: 'touch file...  — create empty file(s).',
+  rm: 'rm [-r] [-f] [-i] target...  — remove files/directories.',
+  cp: 'cp [-r] [-i] [-v] src... dest  — copy files or directories.',
+  mv: 'mv [-i] [-v] src... dest  — move or rename files/directories.',
+  cat: 'cat [-n] [file...]  — view file(s), or use "cat > file" + Ctrl+D to write text.',
+  more: 'more / less file  — view file contents.',
+  nano: 'nano file  — open the built-in text editor (Ctrl+O Save, Ctrl+X Exit).',
+  vi: 'vi file  — open the built-in text editor.',
+  head: 'head [-n N | -N] [file...]  — show first N lines (default 10).',
+  tail: 'tail [-n N | -N] [file...]  — show last N lines (default 10).',
+  wc: 'wc [-l] [-w] [-c] [-m] [file...]  — count lines, words, bytes/chars.',
+  find: 'find [path] [-type f|d] [-name|-iname pattern]  — search files/dirs.',
+  file: 'file [-b] target  — determine file type.',
+  stat: 'stat [-c format] target  — display file status & permissions (%a, %A, %s, %U, %G, %y).',
+  cmp: 'cmp [-s] file1 file2  — compare two files byte by byte.',
+  grep: 'grep [-r] [-i] [-n] [-v] [-c] [-F] pattern [file...]  — search text (supports regex & pipes).',
+  fgrep: 'fgrep pattern [file...]  — fixed-string grep (same as grep -F).',
+  sort: 'sort [-n] [-r] [-u] [-k N] [file...]  — sort lines.',
+  uniq: 'uniq [-c] [-d] [file...]  — report or omit repeated adjacent lines.',
+  cut: 'cut -d delim -f list | -c list [file...]  — remove sections from lines.',
+  tr: 'tr [-d] set1 [set2]  — translate or delete characters from stdin.',
+  rev: 'rev [file...]  — reverse lines characterwise.',
+  awk: 'awk [-F sep] \'{print $N}\' [file...]  — pattern scanning and field extraction.',
+  bc: 'bc [-l]  — arbitrary precision calculator (supports scale=N, +, -, *, /, ^, sqrt()).',
+  printf: 'printf format [args...]  — format and print data.',
+  dd: 'dd if=src of=dest [bs=SIZE] [count=N]  — convert and copy raw data/files.',
+  df: 'df [-h] [-T]  — report filesystem disk space usage.',
+  du: 'du [-h] [-s] [-a] [--max-depth=N] [path]  — estimate file/directory space usage.',
+  ulimit: 'ulimit [-a] [-n] [-u] [-f]  — inspect shell resource limits.',
+  chmod: 'chmod [-R] mode file...  — change permissions (755, +x, u+rw, a-w).',
+  bash: 'bash script.sh [args...]  — execute a shell script file (or ./script.sh if +x).',
+  cal: 'cal [month] [year]  — display a calendar.',
+  who: 'who  — show who is logged on.',
+  whoami: 'whoami  — print current username.',
+  id: 'id  — print user and group IDs.',
+  uname: 'uname [-a|-r|-m|-s]  — print system information.',
+  hostname: 'hostname  — print system hostname.',
+  date: 'date  — print current date and time.',
+  history: 'history [-c]  — show or clear command history.',
+  tree: 'tree [dir]  — show directory tree.',
+  clear: 'clear  — clear the terminal screen.'
+};
+
+function cmd_man(args, ctx){
+  if(args[0]==='-k'){
+    const kw = (args[1]||'').toLowerCase();
+    if(!kw){ ctx.err('man -k: missing keyword'); return 1; }
+    let hits = 0;
+    Object.entries(MAN_PAGES).forEach(([k,v])=>{
+      if(k.includes(kw) || v.toLowerCase().includes(kw)){ ctx.out(`${k} (1) - ${v}`); hits++; }
+    });
+    if(hits===0) ctx.out(`${kw}: nothing appropriate.`);
+    return 0;
+  }
+  const c = args[0];
+  if(!c){ ctx.err('What manual page do you want? Try: man ls'); return 1; }
+  if(MAN_PAGES[c]){ ctx.out(MAN_PAGES[c]); return 0; }
+  ctx.err(`No manual entry for ${c}`); return 1;
+}
+
+function cmd_help(args, ctx){
+  ctx.out('──────────────────────────────────────────', '<span class="out-muted">──────────────────────────────────────────</span>');
+  ctx.out('Available commands (type man <cmd> for details):', '<b>Available commands</b> (type <code class="k">man &lt;cmd&gt;</code> for details):');
+  const groups = {
+    'Files & Nav': ['pwd','ls','cd','tree','mkdir','rmdir','touch','rm','cp','mv','find','file','stat','cmp'],
+    'Editors & Scripts': ['nano','vi','cat','more','less','chmod','bash','sh','./script.sh'],
+    'Text & Math': ['head','tail','wc','grep','fgrep','sort','uniq','cut','tr','rev','awk','bc','printf','nl','tee'],
+    'System & Disk': ['dd','df','du','ulimit','hexdump','cal','who','whoami','id','uname','hostname','date','which'],
+    'Shell & Help': ['echo','history','clear','tips','cheat','help','man']
+  };
+  Object.entries(groups).forEach(([g, cmds])=>{
+    ctx.out(`${g}: ${cmds.join('  ')}`, `<span style="color:var(--purple); font-weight:700">${g}:</span> ${cmds.map(c=>`<code class="k">${escapeHtml(c)}</code>`).join('  ')}`);
+  });
+  ctx.out('All Lab 3-15 scripts are in ~/labs/. Supports quotes, globs (* ?), pipes (|), redirects (> >> <), ; and &&.', '<span class="out-muted">All Lab 3-15 scripts are in <code class="k">~/labs/</code>. Supports quotes, globs, <code class="k">|</code>, <code class="k">&gt; &gt;&gt; &lt;</code>, <code class="k">; &amp;&amp;</code>.</span>');
+  ctx.out('──────────────────────────────────────────', '<span class="out-muted">──────────────────────────────────────────</span>');
+  return 0;
+}
+
+function cmd_cheat(args, ctx){
+  CHEAT_DATA.forEach(([c,d])=> ctx.out(`${c.padEnd(24,' ')} ${d}`, `<code class="k">${escapeHtml(c.padEnd(24,' '))}</code> ${escapeHtml(d)}`));
+  return 0;
+}
+
+function cmd_apt(args, ctx){
+  ctx.out('apt: this is an offline simulator — all exam commands & editors are already built in!', '<span class="out-muted">apt: this is an offline simulator — all exam commands &amp; editors are already built in!</span>');
+  return 0;
+}
+function cmd_connect(args, ctx){
+  ctx.out('🌐 Opening a real online Linux terminal in a new tab (for commands this simulator can\'t run)...', '<span class="out-muted">🌐 Opening a real online Linux terminal in a new tab (for commands this simulator can\'t run)...</span>');
+  if(typeof window!=='undefined' && window.open) window.open('https://www.google.com/search?q=free+online+ubuntu+linux+terminal', '_blank');
+  return 0;
+}
+
 
 </script>
 </body>
