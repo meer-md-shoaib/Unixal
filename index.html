@@ -972,6 +972,86 @@ function requestLineInput(echoInput=true){
   });
 }
 
+/* ============ NANO / VI INLINE EDITOR ============ */
+function openEditor(mode, filePath){
+  const {parentPath, childName} = splitParentChild(filePath);
+  if(!childName){
+    println(`${mode}: '${escapeHtml(filePath)}': invalid filename`, 'out-err');
+    return Promise.resolve(1);
+  }
+  const {node:parent, err} = resolvePath(parentPath);
+  if(err || !parent || parent.type!=='dir'){
+    println(`${mode}: ${escapeHtml(err || 'directory not found')}`, 'out-err');
+    return Promise.resolve(1);
+  }
+  const existing = parent.children[childName];
+  if(existing && existing.type==='dir'){
+    println(`${mode}: '${escapeHtml(filePath)}' is a directory`, 'out-err');
+    return Promise.resolve(1);
+  }
+
+  return new Promise((resolve)=>{
+    activeEditor = {mode, filePath, parent, name: childName, node: existing || null, dirty: false, resolve};
+    edTitle.textContent = `${mode==='vi'?'VIM':'GNU nano 7.2'} — ${filePath}${existing?'':' (New File)'}`;
+    edStatus.textContent = 'Modified: No';
+    edTextarea.value = existing ? (existing.content || '') : '';
+    termEl.style.display = 'none';
+    inputRowEl.style.display = 'none';
+    editorOverlay.classList.add('open');
+    edTextarea.focus();
+  });
+}
+
+function saveEditor(){
+  if(!activeEditor) return;
+  let content = edTextarea.value;
+  if(content.length>0 && !content.endsWith('\n')) content += '\n';
+  if(!activeEditor.node){
+    activeEditor.node = makeFile(activeEditor.name, activeEditor.parent, content);
+    activeEditor.parent.children[activeEditor.name] = activeEditor.node;
+  } else {
+    activeEditor.node.content = content;
+    activeEditor.node.sizeOverride = null;
+    activeEditor.node.mtime = new Date();
+  }
+  activeEditor.dirty = false;
+  const lines = splitLines(content).length;
+  edStatus.textContent = `Saved (${lines} lines)`;
+}
+
+function closeEditor(saveFirst){
+  if(!activeEditor) return;
+  if(saveFirst) saveEditor();
+  const ed = activeEditor;
+  activeEditor = null;
+  editorOverlay.classList.remove('open');
+  termEl.style.display = '';
+  inputRowEl.style.display = '';
+  inputEl.focus();
+  ed.resolve(0);
+}
+
+edTextarea.addEventListener('input', ()=>{
+  if(activeEditor){ activeEditor.dirty = true; edStatus.textContent = 'Modified: Yes'; }
+});
+edTextarea.addEventListener('keydown', (e)=>{
+  if(e.ctrlKey && e.key.toLowerCase()==='o'){
+    e.preventDefault(); saveEditor();
+  } else if(e.ctrlKey && e.key.toLowerCase()==='s'){
+    e.preventDefault(); saveEditor();
+  } else if(e.ctrlKey && e.key.toLowerCase()==='x'){
+    e.preventDefault(); closeEditor(false);
+  } else if(e.key==='Tab'){
+    e.preventDefault();
+    const s = edTextarea.selectionStart, end = edTextarea.selectionEnd;
+    edTextarea.value = edTextarea.value.slice(0,s) + '  ' + edTextarea.value.slice(end);
+    edTextarea.selectionStart = edTextarea.selectionEnd = s + 2;
+  }
+});
+edSaveBtn.addEventListener('click', ()=> saveEditor());
+edSaveExitBtn.addEventListener('click', ()=> closeEditor(true));
+edCancelBtn.addEventListener('click', ()=> closeEditor(false));
+
 
 </script>
 </body>
