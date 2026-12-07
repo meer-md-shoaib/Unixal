@@ -3117,6 +3117,59 @@ async function cmd_bash(args, ctx){
   return await runScriptFile(args[0], args.slice(1), ctx, false);
 }
 
+/* ============ COMMAND REGISTRY ============ */
+const COMMANDS = {
+  ls: cmd_ls, cd: cmd_cd, pwd: cmd_pwd, mkdir: cmd_mkdir, rmdir: cmd_rmdir,
+  touch: cmd_touch, rm: cmd_rm, cat: cmd_cat, more: cmd_more, less: cmd_more,
+  echo: cmd_echo, printf: cmd_printf, cp: cmd_cp, mv: cmd_mv,
+  find: cmd_find, file: cmd_file, stat: cmd_stat, cmp: cmd_cmp,
+  grep: (a,c)=>cmd_grep(a,c,false), fgrep: (a,c)=>cmd_grep(a,c,true),
+  chmod: cmd_chmod, wc: cmd_wc, head: cmd_head, tail: cmd_tail,
+  sort: cmd_sort, uniq: cmd_uniq, cut: cmd_cut, tr: cmd_tr, rev: cmd_rev,
+  awk: cmd_awk, bc: cmd_bc, nl: cmd_nl, tee: cmd_tee,
+  dd: cmd_dd, hexdump: cmd_hexdump, df: cmd_df, du: cmd_du, ulimit: cmd_ulimit,
+  cal: cmd_cal, tree: cmd_tree, who: cmd_who, whoami: cmd_whoami,
+  id: cmd_id, uname: cmd_uname, hostname: cmd_hostname, which: cmd_which,
+  date: cmd_date, clear: cmd_clear, history: cmd_history,
+  nano: (a)=> openEditor('nano', a[0]||''),
+  vi: (a)=> openEditor('vi', a[0]||''),
+  vim: (a)=> openEditor('vi', a[0]||''),
+  bash: cmd_bash, sh: cmd_bash,
+  tips: cmd_tips, man: cmd_man, help: cmd_help, cheat: cmd_cheat,
+  apt: cmd_apt, 'apt-get': cmd_apt, connect: cmd_connect, online: cmd_connect
+};
+
+/* ============ CHEAT SHEET & QUICK CHIPS ============ */
+const CHEAT_DATA = [
+  ['ls -la / ls -lh', 'list all / human-readable sizes'],
+  ['cd labs / cd -', 'go to labs / previous directory'],
+  ['nano file.sh', 'create or edit a file (Ctrl+O, Ctrl+X)'],
+  ['chmod +x file.sh', 'grant execute permission (or chmod 755)'],
+  ['./file.sh', 'run an executable shell script'],
+  ['cat > file.txt', 'write lines interactively (Ctrl+D to save)'],
+  ['grep -in "pat" f', 'case-insensitive search + line numbers'],
+  ['fgrep "100.50" f', 'literal fixed-string search (or grep -F)'],
+  ['sort -k 2 -r f', 'sort by 2nd column in reverse'],
+  ['cut -d " " -f 1,2 f', 'extract columns (or cut -c 1-3 f)'],
+  ['find . -type f -name', 'find files matching pattern'],
+  ['dd if=/dev/zero ...', 'create fixed-size files (bs=1M count=10)'],
+  ['df -h / du -sh', 'disk free space & directory usage'],
+  ['ulimit -a', 'show shell resource limits'],
+  ['stat -c "%a" file', 'show numeric file permissions']
+];
+function renderCheatSheet(){
+  const el = document.getElementById('cheatSheet');
+  el.innerHTML = CHEAT_DATA.map(([c,d])=>`<div class="cmd-row"><code class="k">${escapeHtml(c)}</code><span class="desc">${escapeHtml(d)}</span></div>`).join('');
+}
+function renderQuickChips(){
+  const el = document.getElementById('quickChips');
+  const chips = ['help','ls -la','cd labs','ls','nano demo.sh','chmod +x demo.sh','./labs/gcd.sh','./labs/prime_basic.sh','cat labs/marks.txt','sort -n labs/marks.txt | uniq','df -h','ulimit -a','clear'];
+  el.innerHTML = chips.map(c=>`<button class="chip" data-cmd="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('');
+  el.querySelectorAll('button').forEach(b=>{
+    b.addEventListener('click', ()=>{ inputEl.value = b.dataset.cmd; inputEl.focus(); });
+  });
+}
+
 
 </script>
 </body>
