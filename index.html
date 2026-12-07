@@ -3304,7 +3304,137 @@ async function runCommand(raw){
   }
 }
 
+/* ============ AUTOCOMPLETE & KEYBOARD ============ */
+function commonPrefix(strs){
+  if(strs.length===0) return '';
+  let p = strs[0];
+  for(let i=1; i<strs.length; i++) while(!strs[i].startsWith(p)) p = p.slice(0,-1);
+  return p;
+}
 
+function completeInput(){
+  const val = inputEl.value;
+  const match = /^(\s*)(.*)$/.exec(val);
+  const leading = match[1], trimmed = match[2];
+  const parts = trimmed.split(/\s+/);
+  const endsWithSpace = /\s$/.test(val);
+
+  if(parts.length===1 && !endsWithSpace && !trimmed.includes('/')){
+    const prefix = parts[0];
+    const matches = Object.keys(COMMANDS).filter(c=>c.startsWith(prefix)).sort();
+    if(matches.length===1) inputEl.value = leading + matches[0] + ' ';
+    else if(matches.length>1){
+      const common = commonPrefix(matches);
+      if(common.length > prefix.length) inputEl.value = leading + common;
+      else { printPromptEcho(val); println(matches.join('  '), 'out-muted'); }
+    }
+    return;
+  }
+
+  const lastRaw = endsWithSpace ? '' : parts[parts.length-1];
+  const cleanRaw = lastRaw.startsWith('./') ? lastRaw.slice(2) : lastRaw;
+  const {parentPath, childName} = splitParentChild(cleanRaw);
+  const {node:dir, err} = resolvePath(parentPath);
+  if(err || !dir || dir.type!=='dir') return;
+
+  const showHidden = childName.startsWith('.');
+  const matches = Object.keys(dir.children)
+    .filter(n => (showHidden || !n.startsWith('.')) && n.startsWith(childName))
+    .sort();
+  if(matches.length===0) return;
+
+  const dirPrefix = lastRaw.includes('/') ? lastRaw.slice(0, lastRaw.lastIndexOf('/')+1) : '';
+  if(matches.length===1){
+    const m = matches[0];
+    const suffix = dir.children[m].type==='dir' ? '/' : ' ';
+    const completed = dirPrefix + m + suffix;
+    if(endsWithSpace) inputEl.value = val + completed;
+    else inputEl.value = val.slice(0, val.lastIndexOf(lastRaw)) + completed;
+  } else {
+    const common = commonPrefix(matches);
+    if(common.length > childName.length){
+      inputEl.value = val.slice(0, val.lastIndexOf(lastRaw)) + dirPrefix + common;
+    } else {
+      printPromptEcho(val);
+      println(matches.map(m => dir.children[m].type==='dir' ? m+'/' : m).join('  '), 'out-muted');
+    }
+  }
+}
+
+inputEl.addEventListener('keydown', (e)=>{
+  if(pendingRead){
+    if(e.key==='Enter'){
+      e.preventDefault();
+      const val = inputEl.value;
+      inputEl.value = '';
+      if(pendingRead.echoInput) println(escapeHtml(val), 'out-ok');
+      const r = pendingRead.resolve;
+      pendingRead = null;
+      setPromptMode(false);
+      r(val);
+    } else if(e.ctrlKey && e.key.toLowerCase()==='d'){
+      e.preventDefault();
+      inputEl.value = '';
+      const r = pendingRead.resolve;
+      pendingRead = null;
+      setPromptMode(false);
+      r(null); // EOF
+    } else if(e.ctrlKey && e.key.toLowerCase()==='c'){
+      e.preventDefault();
+      println(escapeHtml(inputEl.value) + '^C', 'out-muted');
+      inputEl.value = '';
+      const rej = pendingRead.reject;
+      pendingRead = null;
+      setPromptMode(false);
+      rej(new Error('__ABORT__'));
+    }
+    return;
+  }
+
+  if(e.key==='Enter'){
+    if(isBusy) return;
+    const val = inputEl.value;
+    inputEl.value = '';
+    runCommand(val);
+  } else if(e.key==='ArrowUp'){
+    if(histIdx>0){ histIdx--; inputEl.value = history[histIdx]||''; }
+    e.preventDefault();
+  } else if(e.key==='ArrowDown'){
+    if(histIdx<history.length-1){ histIdx++; inputEl.value = history[histIdx]||''; }
+    else { histIdx = history.length; inputEl.value=''; }
+    e.preventDefault();
+  } else if(e.key==='Tab'){
+    e.preventDefault();
+    completeInput();
+  } else if(e.ctrlKey && e.key.toLowerCase()==='l'){
+    e.preventDefault();
+    termEl.innerHTML='';
+  } else if(e.ctrlKey && e.key.toLowerCase()==='c'){
+    e.preventDefault();
+    printPromptEcho(inputEl.value + '^C');
+    inputEl.value='';
+  }
+});
+
+document.body.addEventListener('click', (e)=>{
+  if(activeEditor) return;
+  const sel = window.getSelection ? window.getSelection().toString() : '';
+  if(!sel && e.target.tagName!=='BUTTON' && e.target.tagName!=='A') inputEl.focus();
+});
+
+/* ============ BOOT SEQUENCE ============ */
+function boot(){
+  println('<span style="color:var(--accent)">Welcome to the Ubuntu Practice Terminal 🐧 (CSE2508 Exam Edition)</span>');
+  println('Offline simulator with virtual filesystem, <code class="k">nano</code>/<code class="k">vi</code> editor, <code class="k">chmod</code>, pipes &amp; Bash script runner.');
+  println('All Lab Sheet 3–15 scripts &amp; sample files are pre-loaded in <code class="k">~/labs/</code> — try <code class="k">cd labs &amp;&amp; ls</code>.');
+  println('Type <code class="k">help</code> for all commands, <code class="k">cheat</code> for shortcuts, or <code class="k">tips</code> for hints.');
+  println('');
+  renderCheatSheet();
+  renderQuickChips();
+  updatePromptPath();
+  inputEl.focus();
+}
+boot();
 </script>
 </body>
 </html>
