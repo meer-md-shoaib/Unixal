@@ -3170,6 +3170,140 @@ function renderQuickChips(){
   });
 }
 
+/* ============ EXECUTION PIPELINE ============ */
+async function executeStage(stageTokens, stdinVal, isLastAndDirect, parentCtx){
+  if(stageTokens.length===0) return {stdout:'', code:0};
+
+  let inFile = null, outFile = null, appendOut = false;
+  const cmdTokens = [];
+  for(let i=0; i<stageTokens.length; i++){
+    const tok = stageTokens[i];
+    if(tok.op && (tok.text==='<' || tok.text==='>' || tok.text==='>>')){
+      const next = stageTokens[i+1];
+      if(!next || next.op){
+        println('syntax error near unexpected token', 'out-err');
+        return {stdout:'', code:1};
+      }
+      if(tok.text==='<') inFile = next.text;
+      else { outFile = next.text; appendOut = (tok.text==='>>'); }
+      i++;
+    } else {
+      cmdTokens.push(tok);
+    }
+  }
+  if(cmdTokens.length===0) return {stdout:'', code:0};
+
+  let curStdin = stdinVal;
+  if(inFile !== null){
+    const {node, err} = resolvePath(inFile);
+    if(err){ println('bash: '+escapeHtml(err), 'out-err'); return {stdout:'', code:1}; }
+    if(node.type==='dir'){ println(`bash: ${escapeHtml(inFile)}: Is a directory`, 'out-err'); return {stdout:'', code:1}; }
+    curStdin = node.content || '';
+  }
+
+  const cmdName = cmdTokens[0].text;
+  const rawArgs = cmdTokens.slice(1);
+  const args = [];
+  rawArgs.forEach((tok, idx)=>{
+    const prev = idx===0 ? '' : rawArgs[idx-1].text;
+    args.push(...expandGlobToken(tok, cmdName, prev));
+  });
+
+  const capturedPlain = [];
+  const captureMode = !isLastAndDirect || outFile !== null;
+  const ctx = {
+    stdin: curStdin,
+    captureMode,
+    isInteractive: !captureMode,
+    canReadInteractive: !(parentCtx && parentCtx.captureMode),
+    readLine: () => parentCtx && parentCtx.readLine ? parentCtx.readLine() : requestLineInput(true),
+    out(plain, html, noNewline=false){
+      if(captureMode){
+        capturedPlain.push(plain + (noNewline ? '' : '\n'));
+      } else {
+        const rendered = html !== undefined ? html : escapeHtml(plain);
+        if(noNewline) printInline(rendered);
+        else println(rendered);
+      }
+    },
+    err(msg){
+      println(escapeHtml(msg), 'out-err');
+    }
+  };
+
+  let code = 0;
+  const fn = COMMANDS[cmdName];
+  try {
+    if(fn){
+      code = (await fn(args, ctx)) || 0;
+    } else if(cmdName.startsWith('./') || cmdName.startsWith('/') || cmdName.startsWith('~/') || cmdName.endsWith('.sh')){
+      code = await runScriptFile(cmdName, args, ctx, true);
+    } else {
+      println(`${escapeHtml(cmdName)}: command not found. Type <code class="k">help</code> to see available commands.`, 'out-err');
+      code = 127;
+    }
+  } catch(e){
+    if(e && e.message==='__ABORT__') throw e;
+    println('error: '+escapeHtml(e.message), 'out-err');
+    code = 1;
+  }
+
+  const outText = capturedPlain.join('');
+  if(outFile !== null){
+    const {parentPath, childName} = splitParentChild(outFile);
+    if(!childName){ println(`bash: ${escapeHtml(outFile)}: Is a directory`, 'out-err'); return {stdout:'', code:1}; }
+    const {node:parent, err} = resolvePath(parentPath);
+    if(err || parent.type!=='dir'){ println('bash: '+escapeHtml(err||'Not a directory'), 'out-err'); return {stdout:'', code:1}; }
+    if(!parent.children[childName]) parent.children[childName] = makeFile(childName, parent, '');
+    const target = parent.children[childName];
+    if(target.type!=='file'){ println(`bash: ${escapeHtml(outFile)}: Is a directory`, 'out-err'); return {stdout:'', code:1}; }
+    target.content = appendOut ? (target.content + outText) : outText;
+    target.sizeOverride = null;
+    return {stdout:'', code};
+  }
+  return {stdout: outText, code};
+}
+
+async function execShellLine(rawLine, env=null, captureAll=false, parentCtx=null){
+  const tokens = await tokenizeAsync(rawLine, env);
+  const chains = splitChains(tokens);
+  let lastCode = 0, lastStdout = '';
+  for(const chain of chains){
+    if(chain.cond==='and' && lastCode!==0) continue;
+    if(chain.cond==='or' && lastCode===0) continue;
+    if(chain.tokens.length===0) continue;
+    const stages = splitPipeline(chain.tokens);
+    let pipeData = null;
+    for(let s=0; s<stages.length; s++){
+      const isLastDirect = !captureAll && (s === stages.length - 1);
+      const res = await executeStage(stages[s], pipeData, isLastDirect, parentCtx);
+      pipeData = res.stdout;
+      lastCode = res.code;
+    }
+    lastStdout = pipeData || '';
+  }
+  return {code: lastCode, stdout: lastStdout};
+}
+
+async function runCommand(raw){
+  const line = raw.trim();
+  printPromptEcho(line);
+  if(line==='') return 0;
+  history.push(line); histIdx = history.length;
+  isBusy = true;
+  try {
+    const res = await execShellLine(line, null, false, null);
+    return res.code;
+  } catch(e){
+    if(!e || e.message!=='__ABORT__') println('syntax error: '+escapeHtml(e.message), 'out-err');
+    return 2;
+  } finally {
+    isBusy = false;
+    pendingRead = null;
+    setPromptMode(false);
+  }
+}
+
 
 </script>
 </body>
