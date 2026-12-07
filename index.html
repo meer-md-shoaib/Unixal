@@ -1421,6 +1421,44 @@ function splitPipeline(tokens){
   return stages;
 }
 
+/* ============ HELPERS & FORMATTERS ============ */
+const TIPS = [
+  "ls -la shows hidden files (like .bashrc) AND permissions — combine flags freely: -l -a == -la.",
+  "Use nano file.sh (or vi file.sh) to edit scripts, Ctrl+O to save, Ctrl+X to exit.",
+  "Make a script executable with chmod +x script.sh, then run it with ./script.sh.",
+  "All Lab 3-15 scripts & sample files are pre-loaded in ~/labs/ — run ls labs to explore.",
+  "cat > file.txt lets you type lines directly and finish with Ctrl+D (just like real Ubuntu!).",
+  "grep \"100.50\" treats '.' as regex wildcard, while fgrep \"100.50\" or grep -F searches literally.",
+  "dd if=/dev/zero of=test.img bs=1M count=10 creates a 10MB file; check with ls -lh or du -sh.",
+  "sort -k 2 -r marks.txt sorts by column 2 in reverse order; cut -d \" \" -f 1,2 extracts columns.",
+  "bc and bc -l calculate floating point expressions & sqrt(), used in Lab 8 and Lab 12.",
+  "Use Up/Down arrows for history, Tab to autocomplete commands and paths, Ctrl+L to clear."
+];
+let tipIndex = 0;
+
+function splitLines(content){
+  if(!content) return [];
+  const trimmed = content.endsWith('\n') ? content.slice(0, -1) : content;
+  return trimmed === '' ? [] : trimmed.split('\n');
+}
+function formatHumanSize(bytes){
+  if(bytes < 1024) return String(bytes);
+  const units = ['K','M','G','T'];
+  let v = bytes / 1024, u = 0;
+  while(v >= 1024 && u < units.length-1){ v /= 1024; u++; }
+  return (v < 10 ? v.toFixed(1) : Math.round(v)) + units[u];
+}
+function parseByteSize(spec){
+  const m = /^(\d+)([KkMmGg]?)$/.exec(String(spec).trim());
+  if(!m) return 512;
+  const n = parseInt(m[1], 10);
+  const u = m[2].toUpperCase();
+  if(u==='K') return n * 1024;
+  if(u==='M') return n * 1024 * 1024;
+  if(u==='G') return n * 1024 * 1024 * 1024;
+  return n;
+}
+
 
 </script>
 </body>
